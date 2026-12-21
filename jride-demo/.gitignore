@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local env files (the demo needs none)
+.env
+.env.*
+
+# TypeScript build caches
+*.tsbuildinfo

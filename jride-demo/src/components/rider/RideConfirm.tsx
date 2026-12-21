@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -7,7 +6,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { formatCurrencyZAR, VEHICLE_PRICING, type FareEstimate, type VehicleType } from "@/lib/fare";
 import {
   formatPaymentSummary,
@@ -29,55 +27,19 @@ const RideConfirm = ({ tier, dropoff, fareEstimate, chargedTotal, onRequest }: R
   const { state, savePreferredPaymentMethod } = useRiderAccount();
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodId>(state.preferredPaymentMethod);
-  const [cardholderName, setCardholderName] = useState(state.storedCard?.cardholderName ?? "");
-  const [cardNumber, setCardNumber] = useState(state.storedCard?.cardNumber ?? "4242");
-  const [expiryDate, setExpiryDate] = useState(state.storedCard?.expiryDate ?? "");
-  const [cvv, setCvv] = useState(state.storedCard?.cvv ?? "");
 
   useEffect(() => {
     setSelectedMethod(state.preferredPaymentMethod);
-    setCardholderName(state.storedCard?.cardholderName ?? "");
-    setCardNumber(state.storedCard?.cardNumber ?? "4242");
-    setExpiryDate(state.storedCard?.expiryDate ?? "");
-    setCvv(state.storedCard?.cvv ?? "");
-  }, [state.preferredPaymentMethod, state.storedCard]);
-
-  const normalizedCardNumber = cardNumber.replace(/\D/g, "");
-  const normalizedExpiryDate = expiryDate.replace(/\s/g, "");
-  const normalizedCvv = cvv.replace(/\D/g, "");
-  const isMastercardReady =
-    cardholderName.trim().length >= 2 &&
-    normalizedCardNumber.length >= 16 &&
-    /^\d{2}\/\d{2}$/.test(normalizedExpiryDate) &&
-    normalizedCvv.length >= 3;
+  }, [state.preferredPaymentMethod]);
 
   const selectedPayment =
     paymentMethodOptions.find((option) => option.id === state.preferredPaymentMethod) ?? paymentMethodOptions[0];
-
-  const paymentSummary = useMemo(
-    () => formatPaymentSummary(state.preferredPaymentMethod, state.storedCard),
-    [state.preferredPaymentMethod, state.storedCard]
-  );
-
-  const handleMastercardSave = () => {
-    if (!isMastercardReady) return;
-
-    savePreferredPaymentMethod("mastercard", {
-      cardholderName,
-      cardNumber: normalizedCardNumber,
-      expiryDate: normalizedExpiryDate,
-      cvv: normalizedCvv,
-    });
-    setPaymentDialogOpen(false);
-  };
+  const paymentSummary = formatPaymentSummary(state.preferredPaymentMethod);
 
   const handleMethodSelect = (method: PaymentMethodId) => {
     setSelectedMethod(method);
-
-    if (method !== "mastercard") {
-      savePreferredPaymentMethod(method);
-      setPaymentDialogOpen(false);
-    }
+    savePreferredPaymentMethod(method);
+    setPaymentDialogOpen(false);
   };
 
   const payableTotal = chargedTotal ?? fareEstimate.breakdown.total;
@@ -142,7 +104,7 @@ const RideConfirm = ({ tier, dropoff, fareEstimate, chargedTotal, onRequest }: R
             <DialogHeader className="space-y-2 text-left">
               <DialogTitle className="text-xl font-bold tracking-display">Choose payment method</DialogTitle>
               <DialogDescription>
-                Change your preferred payment method here or save a new default from Account → Payment Methods.
+                This is a demo: no real money moves. Pick the declined card to see a failed payment.
               </DialogDescription>
             </DialogHeader>
 
@@ -181,43 +143,6 @@ const RideConfirm = ({ tier, dropoff, fareEstimate, chargedTotal, onRequest }: R
               })}
             </div>
 
-            {selectedMethod === "mastercard" && (
-              <div className="space-y-3 rounded-2xl border border-border bg-secondary/30 p-4">
-                <p className="text-sm font-semibold text-foreground">Mastercard details</p>
-                <Input
-                  value={cardholderName}
-                  onChange={(event) => setCardholderName(event.target.value)}
-                  placeholder="Cardholder name"
-                />
-                <Input
-                  value={cardNumber}
-                  onChange={(event) => setCardNumber(event.target.value)}
-                  placeholder="Card number"
-                  inputMode="numeric"
-                />
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Input
-                    value={expiryDate}
-                    onChange={(event) => setExpiryDate(event.target.value)}
-                    placeholder="MM/YY"
-                  />
-                  <Input
-                    value={cvv}
-                    onChange={(event) => setCvv(event.target.value)}
-                    placeholder="CVV"
-                    inputMode="numeric"
-                  />
-                </div>
-                <Button
-                  type="button"
-                  className="w-full rounded-xl"
-                  onClick={handleMastercardSave}
-                  disabled={!isMastercardReady}
-                >
-                  Apply Mastercard
-                </Button>
-              </div>
-            )}
           </div>
         </DialogContent>
       </Dialog>

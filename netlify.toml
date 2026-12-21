@@ -1,0 +1,21 @@
+# The app lives in jride-demo/; Netlify builds it from there.
+[build]
+  base = "jride-demo"
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# A single-page app: every route serves index.html, so /activity and
+# /ride/<id> work on reload and from shared links.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Built files have content hashes in their names, so they can be cached for good.
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

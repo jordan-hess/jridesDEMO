@@ -1,15 +1,10 @@
 import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { CreditCard, Landmark, Smartphone, Wallet } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
+import { DEMO_CARDS } from "@/data";
 
-export type PaymentMethodId = "mastercard" | "apple_pay" | "google_pay" | "capitec" | "cash";
-
-export interface StoredCardDetails {
-  cardholderName: string;
-  cardNumber: string;
-  expiryDate: string;
-  cvv: string;
-}
+export type DemoCardId = "demo-visa" | "demo-mastercard-declined";
+export type PaymentMethodId = DemoCardId | "apple_pay" | "google_pay" | "capitec" | "cash";
 
 export interface PaymentMethodOption {
   id: PaymentMethodId;
@@ -35,7 +30,6 @@ export interface SupportMessage {
 
 interface RiderAccountState {
   preferredPaymentMethod: PaymentMethodId;
-  storedCard: StoredCardDetails | null;
   points: number;
   freeRideCredits: number;
   creditedAmountTotal: number;
@@ -50,7 +44,7 @@ interface RiderAccountContextValue {
   pointsPerFreeRide: number;
   paymentMethodOptions: PaymentMethodOption[];
   paymentSummary: string;
-  savePreferredPaymentMethod: (preferredPaymentMethod: PaymentMethodId, storedCard?: StoredCardDetails | null) => void;
+  savePreferredPaymentMethod: (preferredPaymentMethod: PaymentMethodId) => void;
   registerCompletedRide: (rideId: string, dropoff: string) => void;
   consumeFreeRideCredit: (fareAmount: number, destination: string) => boolean;
   restoreFreeRideCredit: (reason: string) => void;
@@ -60,13 +54,22 @@ interface RiderAccountContextValue {
 const POINTS_PER_RIDE = 5;
 const POINTS_PER_FREE_RIDE = 100;
 
+const ACCOUNT_STORAGE_PREFIX = "jrides.riderAccount.";
+const DEFAULT_PAYMENT_METHOD: PaymentMethodId = "demo-visa";
+
+export const isDemoCard = (method: PaymentMethodId): method is DemoCardId =>
+  DEMO_CARDS.some((card) => card.id === method);
+
 export const paymentMethodOptions: PaymentMethodOption[] = [
-  {
-    id: "mastercard",
+  ...DEMO_CARDS.map((card) => ({
+    id: card.id as DemoCardId,
     icon: CreditCard,
-    label: "Mastercard",
-    subtitle: "Add or change your card details",
-  },
+    label: card.label,
+    subtitle:
+      card.outcome === "approved"
+        ? `Sample card ending ${card.last4}. Payments go through.`
+        : `Sample card ending ${card.last4}. Shows a declined payment.`,
+  })),
   {
     id: "apple_pay",
     icon: Smartphone,
@@ -120,16 +123,10 @@ const baseNotifications = (): RiderNotification[] => [
 ];
 
 const getStorageKey = (userId: string | null | undefined) =>
-  userId ? `jrides.riderAccount.${userId}` : "jrides.riderAccount.guest";
+  `${ACCOUNT_STORAGE_PREFIX}${userId ?? "guest"}`;
 
 const getDefaultState = (): RiderAccountState => ({
-  preferredPaymentMethod: "mastercard",
-  storedCard: {
-    cardholderName: "",
-    cardNumber: "4242",
-    expiryDate: "",
-    cvv: "",
-  },
+  preferredPaymentMethod: DEFAULT_PAYMENT_METHOD,
   points: 0,
   freeRideCredits: 0,
   creditedAmountTotal: 0,
@@ -144,19 +141,44 @@ const sortNotifications = (notifications: RiderNotification[]) =>
 const canUseStorage = (storage: Storage | undefined) =>
   Boolean(storage?.getItem) && Boolean(storage?.setItem);
 
-export const formatPaymentSummary = (
-  method: PaymentMethodId,
-  storedCard: StoredCardDetails | null
-) => {
-  const selectedPayment = paymentMethodOptions.find((option) => option.id === method) ?? paymentMethodOptions[0];
+const isPaymentMethodId = (value: unknown): value is PaymentMethodId =>
+  paymentMethodOptions.some((option) => option.id === value);
 
-  if (method === "mastercard") {
-    const digits = storedCard?.cardNumber?.replace(/\D/g, "") ?? "";
-    const lastFour = digits.slice(-4) || "4242";
-    return `•••• ${lastFour}`;
+/**
+ * v1 saved the card number, expiry and CVV a rider typed in. Remove them from
+ * every saved rider account, and move anyone who used that card to the demo Visa.
+ */
+export const clearStoredCardDetails = (storage: Storage) => {
+  const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter(
+    (key): key is string => Boolean(key?.startsWith(ACCOUNT_STORAGE_PREFIX))
+  );
+
+  for (const key of keys) {
+    try {
+      const saved = JSON.parse(storage.getItem(key) ?? "null") as Record<string, unknown> | null;
+      if (!saved || typeof saved !== "object") continue;
+      if (!("storedCard" in saved) && isPaymentMethodId(saved.preferredPaymentMethod)) continue;
+
+      const { storedCard: _removed, ...rest } = saved;
+      storage.setItem(
+        key,
+        JSON.stringify({
+          ...rest,
+          preferredPaymentMethod: isPaymentMethodId(rest.preferredPaymentMethod)
+            ? rest.preferredPaymentMethod
+            : DEFAULT_PAYMENT_METHOD,
+        })
+      );
+    } catch {
+      storage.removeItem(key);
+    }
   }
+};
 
-  return selectedPayment.label;
+export const formatPaymentSummary = (method: PaymentMethodId) => {
+  const card = DEMO_CARDS.find((c) => c.id === method);
+  if (card) return `${card.brand} •••• ${card.last4}`;
+  return (paymentMethodOptions.find((option) => option.id === method) ?? paymentMethodOptions[0]).label;
 };
 
 export const RiderAccountProvider = ({ children }: { children: ReactNode }) => {
@@ -172,6 +194,7 @@ export const RiderAccountProvider = ({ children }: { children: ReactNode }) => {
     }
 
     try {
+      clearStoredCardDetails(window.localStorage);
       const raw = window.localStorage.getItem(storageKey);
       if (!raw) {
         setState(getDefaultState());
@@ -201,18 +224,8 @@ export const RiderAccountProvider = ({ children }: { children: ReactNode }) => {
     window.localStorage.setItem(storageKey, JSON.stringify(state));
   }, [state, storageKey]);
 
-  const savePreferredPaymentMethod = (
-    preferredPaymentMethod: PaymentMethodId,
-    storedCard?: StoredCardDetails | null
-  ) => {
-    setState((current) => ({
-      ...current,
-      preferredPaymentMethod,
-      storedCard:
-        preferredPaymentMethod === "mastercard"
-          ? storedCard ?? current.storedCard
-          : current.storedCard,
-    }));
+  const savePreferredPaymentMethod = (preferredPaymentMethod: PaymentMethodId) => {
+    setState((current) => ({ ...current, preferredPaymentMethod }));
   };
 
   const registerCompletedRide = (rideId: string, dropoff: string) => {
@@ -336,7 +349,7 @@ export const RiderAccountProvider = ({ children }: { children: ReactNode }) => {
     pointsPerRide: POINTS_PER_RIDE,
     pointsPerFreeRide: POINTS_PER_FREE_RIDE,
     paymentMethodOptions,
-    paymentSummary: formatPaymentSummary(state.preferredPaymentMethod, state.storedCard),
+    paymentSummary: formatPaymentSummary(state.preferredPaymentMethod),
     savePreferredPaymentMethod,
     registerCompletedRide,
     consumeFreeRideCredit,

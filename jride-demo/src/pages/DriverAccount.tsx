@@ -2,47 +2,36 @@ import { useEffect, useMemo, useState } from "react";
 import { User, ChevronRight, Car, Shield, CreditCard, HelpCircle, LogOut, Bell, Star } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 
 const DriverAccount = () => {
   const navigate = useNavigate();
   const { user, profile, signOut } = useAuth();
   const [ratingAverage, setRatingAverage] = useState(5);
   const [ratingCount, setRatingCount] = useState(0);
+  const [vehicleLabel, setVehicleLabel] = useState("Your car");
 
   useEffect(() => {
     if (!user) return;
 
-    const loadDriverRating = async () => {
-      const { data, error } = await supabase
-        .from("rides")
-        .select("rating")
-        .eq("driver_id", user.id)
-        .eq("status", "completed")
-        .not("rating", "is", null);
-
-      if (error || !data) {
-        setRatingAverage(5);
-        setRatingCount(0);
-        return;
+    const loadDriver = async () => {
+      try {
+        const [details, trips] = await Promise.all([
+          demoService.drivers.get(user.id),
+          demoService.rides.listForDriver(user.id),
+        ]);
+        if (details) {
+          setRatingAverage(details.driver.rating);
+          const { make, model, plate } = details.vehicle;
+          setVehicleLabel(`${make} ${model} · ${plate}`);
+        }
+        setRatingCount(trips.filter((ride) => ride.status === "completed" && ride.rating != null).length);
+      } catch {
+        // Keep the defaults if the demo service does not answer.
       }
-
-      const ratings = data
-        .map((ride) => ride.rating)
-        .filter((rating): rating is number => typeof rating === "number");
-
-      if (ratings.length === 0) {
-        setRatingAverage(5);
-        setRatingCount(0);
-        return;
-      }
-
-      const total = ratings.reduce((sum, rating) => sum + rating, 0);
-      setRatingAverage(total / ratings.length);
-      setRatingCount(ratings.length);
     };
 
-    void loadDriverRating();
+    void loadDriver();
   }, [user]);
 
   const formattedRating = useMemo(() => ratingAverage.toFixed(2), [ratingAverage]);
@@ -50,7 +39,7 @@ const DriverAccount = () => {
 
   const menuItems = [
     { icon: User, label: "Personal Info", subtitle: "Name, phone, email", path: "/edit-profile" },
-    { icon: Car, label: "Vehicle Details", subtitle: "Toyota Camry · ABC 1234" },
+    { icon: Car, label: "Vehicle Details", subtitle: vehicleLabel },
     { icon: Shield, label: "Documents", subtitle: "License, registration" },
     { icon: CreditCard, label: "Payment Methods", subtitle: "Bank account, payout" },
     { icon: Bell, label: "Notifications", subtitle: "Push, SMS, email" },
@@ -58,7 +47,7 @@ const DriverAccount = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       <div className="p-6 pb-4">
         <div className="flex items-center gap-4">
           <div className="h-16 w-16 rounded-full bg-primary text-primary-foreground flex items-center justify-center text-xl font-bold overflow-hidden">

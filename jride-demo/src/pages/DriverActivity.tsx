@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Clock, Navigation, Star } from "lucide-react";
 import { format } from "date-fns";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 import { formatCurrencyZAR } from "@/lib/fare";
 
 interface Trip {
@@ -27,13 +27,13 @@ const DriverActivity = () => {
   useEffect(() => {
     if (!user) return;
     const fetchTrips = async () => {
-      const { data } = await supabase
-        .from("rides")
-        .select("id, pickup_address, dropoff_address, fare, status, created_at, duration_minutes, distance_km, rating")
-        .eq("driver_id", user.id)
-        .order("created_at", { ascending: false });
-      setTrips((data as Trip[]) ?? []);
-      setLoading(false);
+      try {
+        setTrips(await demoService.rides.listForDriver(user.id));
+      } catch {
+        setTrips([]);
+      } finally {
+        setLoading(false);
+      }
     };
     fetchTrips();
   }, [user]);
@@ -49,7 +49,7 @@ const DriverActivity = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       <div className="p-4 pt-6">
         <h1 className="text-lg font-bold text-foreground tracking-display">Trip History</h1>
         <p className="text-sm text-muted-foreground mt-0.5">Your completed rides</p>

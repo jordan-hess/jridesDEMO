@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Check, Loader2 } from "lucide-react";
 import { motion } from "framer-motion";
@@ -7,60 +7,23 @@ import {
   paymentMethodOptions,
   useRiderAccount,
   type PaymentMethodId,
-  type StoredCardDetails,
 } from "@/hooks/useRiderAccount";
 
 const PaymentMethods = () => {
   const navigate = useNavigate();
   const { state, savePreferredPaymentMethod } = useRiderAccount();
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodId>(state.preferredPaymentMethod);
-  const [cardDetails, setCardDetails] = useState<StoredCardDetails>(
-    state.storedCard ?? {
-      cardholderName: "",
-      cardNumber: "4242",
-      expiryDate: "",
-      cvv: "",
-    }
-  );
   const [saving, setSaving] = useState(false);
 
-  const normalizedCardNumber = cardDetails.cardNumber.replace(/\D/g, "");
-  const normalizedExpiryDate = cardDetails.expiryDate.replace(/\s/g, "");
-  const normalizedCvv = cardDetails.cvv.replace(/\D/g, "");
-
-  const isMastercardReady = useMemo(
-    () =>
-      cardDetails.cardholderName.trim().length >= 2 &&
-      normalizedCardNumber.length >= 16 &&
-      /^\d{2}\/\d{2}$/.test(normalizedExpiryDate) &&
-      normalizedCvv.length >= 3,
-    [cardDetails.cardholderName, normalizedCardNumber, normalizedCvv, normalizedExpiryDate]
-  );
-
-  const handleSave = async () => {
-    if (selectedMethod === "mastercard" && !isMastercardReady) {
-      toast.error("Add valid Mastercard details before saving.");
-      return;
-    }
-
+  const handleSave = () => {
     setSaving(true);
-    savePreferredPaymentMethod(
-      selectedMethod,
-      selectedMethod === "mastercard"
-        ? {
-            ...cardDetails,
-            cardNumber: normalizedCardNumber,
-            expiryDate: normalizedExpiryDate,
-            cvv: normalizedCvv,
-          }
-        : state.storedCard
-    );
+    savePreferredPaymentMethod(selectedMethod);
     toast.success("Preferred payment method updated");
     navigate("/account");
   };
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       <div className="flex items-center gap-3 px-5 pt-14 pb-4">
         <button
           onClick={() => navigate("/account")}
@@ -79,7 +42,7 @@ const PaymentMethods = () => {
         <div className="rounded-2xl border border-border bg-card p-4">
           <p className="text-sm font-semibold text-foreground">How payment works</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            Choose the payment method JRides should use by default on the home page. Save here once and your rider home prompt will update automatically.
+            This is a demo, so no real money moves and you never enter card details. Pick the declined card to see what a failed payment looks like.
           </p>
         </div>
 
@@ -115,48 +78,6 @@ const PaymentMethods = () => {
             );
           })}
         </div>
-
-        {selectedMethod === "mastercard" && (
-          <div className="space-y-4 rounded-2xl border border-border bg-card p-4">
-            <p className="text-sm font-semibold text-foreground">Mastercard details</p>
-            <input
-              value={cardDetails.cardholderName}
-              onChange={(event) =>
-                setCardDetails((current) => ({ ...current, cardholderName: event.target.value }))
-              }
-              placeholder="Cardholder name"
-              className="w-full rounded-xl bg-secondary border border-border px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-foreground/20"
-            />
-            <input
-              value={cardDetails.cardNumber}
-              onChange={(event) =>
-                setCardDetails((current) => ({ ...current, cardNumber: event.target.value }))
-              }
-              placeholder="Card number"
-              inputMode="numeric"
-              className="w-full rounded-xl bg-secondary border border-border px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-foreground/20"
-            />
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                value={cardDetails.expiryDate}
-                onChange={(event) =>
-                  setCardDetails((current) => ({ ...current, expiryDate: event.target.value }))
-                }
-                placeholder="MM/YY"
-                className="w-full rounded-xl bg-secondary border border-border px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-foreground/20"
-              />
-              <input
-                value={cardDetails.cvv}
-                onChange={(event) =>
-                  setCardDetails((current) => ({ ...current, cvv: event.target.value }))
-                }
-                placeholder="CVV"
-                inputMode="numeric"
-                className="w-full rounded-xl bg-secondary border border-border px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-foreground/20"
-              />
-            </div>
-          </div>
-        )}
 
         <button
           onClick={handleSave}

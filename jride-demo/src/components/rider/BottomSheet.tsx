@@ -33,7 +33,7 @@ const BottomSheet = ({ height, children }: BottomSheetProps) => {
 
   return (
     <motion.div
-      className="absolute bottom-0 left-0 right-0 z-20 max-h-[calc(100dvh-8px)] bg-card rounded-t-2xl border-t border-border"
+      className="absolute bottom-0 left-0 right-0 z-20 max-h-[calc(100dvh-var(--demo-banner-h)-8px)] bg-card rounded-t-2xl border-t border-border"
       style={{ boxShadow: "0 -4px 20px rgba(0,0,0,0.08)" }}
       animate={{ height: boundedHeight }}
       transition={{ type: "spring", stiffness: 300, damping: 30 }}

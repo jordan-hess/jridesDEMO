@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Clock, Navigation, Star, DollarSign } from "lucide-react";
 import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 import { formatCurrencyZAR } from "@/lib/fare";
 
 interface RideDetail {
@@ -46,20 +46,18 @@ const RideDetailPage = () => {
     if (!id) return;
 
     const fetchRide = async () => {
-      const { data } = await supabase.from("rides").select("*").eq("id", id).single();
-      if (data) {
-        setRide(data as RideDetail);
-        if (data.driver_id) {
-          const { data: profile } = await supabase
-            .from("profiles")
-            .select("display_name, avatar_url")
-            .eq("user_id", data.driver_id)
-            .single();
-
-          if (profile) setDriver(profile);
+      try {
+        const data = await demoService.rides.get(id);
+        if (data) {
+          setRide(data);
+          if (data.driver_id) {
+            const profile = await demoService.profiles.get(data.driver_id);
+            if (profile) setDriver(profile);
+          }
         }
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     void fetchRide();
@@ -67,7 +65,7 @@ const RideDetailPage = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-background p-5 pt-14 space-y-4">
+      <div className="min-h-app bg-background p-5 pt-14 space-y-4">
         <div className="h-8 w-32 bg-muted animate-pulse rounded-lg" />
         <div className="h-48 bg-muted animate-pulse rounded-2xl" />
         <div className="h-32 bg-muted animate-pulse rounded-2xl" />
@@ -77,7 +75,7 @@ const RideDetailPage = () => {
 
   if (!ride) {
     return (
-      <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-4">
+      <div className="min-h-app bg-background flex flex-col items-center justify-center gap-4">
         <p className="text-muted-foreground">Ride not found</p>
         <Button variant="outline" onClick={() => navigate(-1)}>
           Go back
@@ -93,7 +91,7 @@ const RideDetailPage = () => {
   const statusClass = statusColors[ride.status] ?? "bg-muted text-muted-foreground";
 
   return (
-    <div className="min-h-screen bg-background pb-24">
+    <div className="min-h-app bg-background pb-24">
       <div className="px-5 pt-14 pb-4 flex items-center gap-3">
         <button
           onClick={() => navigate(-1)}

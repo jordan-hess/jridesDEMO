@@ -14,7 +14,7 @@ const Account = () => {
   const navigate = useNavigate();
   const { profile, hasDriverAccess, signOut } = useAuth();
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-app bg-background">
       <div className="px-5 pt-14 pb-6">
         <div className="flex items-center gap-4">
           <div className="h-16 w-16 rounded-full bg-primary text-primary-foreground flex items-center justify-center text-xl font-bold overflow-hidden">
