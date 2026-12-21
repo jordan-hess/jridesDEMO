@@ -8,12 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
-import { useRiderAccount } from "@/hooks/useRiderAccount";
-import type { FareEstimate, VehicleType } from "@/lib/fare";
+import { isDemoCard, useRiderAccount } from "@/hooks/useRiderAccount";
+import { demoService, type Match, type RideStatus } from "@/data";
+import type { FareEstimate } from "@/lib/fare";
 import type { GeoPoint } from "@/lib/map";
-import type { AuthUser } from "@/hooks/useAuth";
 
 export type RideState =
   | "idle"
@@ -27,10 +26,19 @@ export type RideState =
   | "failed"
   | "completed";
 
-interface DriverLocationPoint {
+export interface DriverLocationPoint {
   lat: number;
   lng: number;
   heading: number;
+}
+
+/** The seeded driver who took the ride, as the rider sees them. */
+export interface MatchedDriver {
+  name: string;
+  initials: string;
+  rating: number;
+  vehicle: string;
+  plate: string;
 }
 
 export interface ActiveRideSession {
@@ -45,9 +53,10 @@ export interface ActiveRideSession {
   requestMessage: string;
   rideFailureReason: string | null;
   usedFreeRide: boolean;
-  dummyDriverActive: boolean;
-  dummyDriverLocation: DriverLocationPoint | null;
-  usesDummyDriver: boolean;
+  driver: MatchedDriver | null;
+  /** Where the driver was when they took the ride; the drive to the pickup starts here. */
+  driverStart: DriverLocationPoint | null;
+  driverLocation: DriverLocationPoint | null;
   requestedAt: string;
 }
 
@@ -57,30 +66,6 @@ interface StartRideRequestParams {
   dropoff: string;
   destinationLocation: GeoPoint;
   selectedFareEstimate: FareEstimate;
-  effectiveNearbyDriverCount: number;
-  nearbyDriversLength: number;
-}
-
-interface RideHydrationRecord {
-  id: string;
-  status: string;
-  failure_reason: string | null;
-  pickup_address: string;
-  pickup_lat: number | null;
-  pickup_lng: number | null;
-  dropoff_address: string;
-  dropoff_lat: number | null;
-  dropoff_lng: number | null;
-  fare: number | null;
-  base_fare: number | null;
-  distance_cost: number | null;
-  time_cost: number | null;
-  surge_multiplier: number | null;
-  booking_fee: number | null;
-  distance_km: number | null;
-  duration_minutes: number | null;
-  vehicle_type: string | null;
-  created_at: string;
 }
 
 interface ActiveRideContextValue {
@@ -90,121 +75,47 @@ interface ActiveRideContextValue {
   resetRide: () => void;
 }
 
-const REQUEST_MATCH_TIMEOUT_MS = 25000;
-const NO_DRIVERS_MESSAGE = "There are no drivers available in your area right now.";
-const WAITING_FOR_ACCEPTANCE_MESSAGE =
-  "Drivers are nearby. Please wait while we look for someone to accept.";
+const WAITING_FOR_ACCEPTANCE_MESSAGE = "Drivers are nearby. Please wait while we look for someone to accept.";
 const RETRY_REQUEST_MESSAGE = "No drivers accepted your request. Please try again.";
-const DUMMY_DRIVER_ACCEPTANCE_FAILED_MESSAGE =
-  "The demo driver could not accept this ride. Please try again.";
+const TRIP_ERROR_MESSAGE = "Something went wrong with this demo trip. Please try again.";
 const USER_CANCELLED_MESSAGE = "Trip cancelled by rider.";
-const ENABLE_DUMMY_DRIVER = true;
-const DUMMY_DRIVER_ID = "11111111-1111-4111-8111-111111111111";
-const DUMMY_DRIVER_NAME = "testDummy";
-const DUMMY_ACCEPT_DELAY_MS = 2500;
-const DUMMY_PICKUP_WAIT_MS = 2000;
-const DUMMY_DRIVER_STEP_MS = 2000;
-const DUMMY_DRIVER_STEP_COUNT = 8;
-const DUMMY_DRIVER_START = { lat: -33.9249, lng: 18.4241, heading: 180 };
+
+/** How the simulated driver moves: a step every 2 seconds, 8 steps a leg. */
+const DRIVE_STEP_MS = 2000;
+const DRIVE_STEP_COUNT = 8;
+const PICKUP_WAIT_MS = 2000;
 
 const ActiveRideContext = createContext<ActiveRideContextValue | undefined>(undefined);
 
 const getStorageKey = (userId: string | null | undefined) =>
   userId ? `jrides.activeRide.${userId}` : "jrides.activeRide.guest";
 
-const isDemoAuthUser = (currentUser: AuthUser | null) =>
-  currentUser?.app_metadata?.provider === "demo" || currentUser?.user_metadata?.is_demo_account === true;
+const canUseStorage = (storage: Storage | undefined) => Boolean(storage?.getItem) && Boolean(storage?.setItem);
 
-const isLocalOnlyRide = (ride: ActiveRideSession | null) => Boolean(ride?.id.startsWith("demo-ride-"));
+const pause = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
-const isTerminalRideState = (rideState: ActiveRideSession["rideState"]) =>
-  rideState === "completed" || rideState === "failed";
+const bearing = (from: GeoPoint, to: GeoPoint) =>
+  (Math.atan2(to.lng - from.lng, to.lat - from.lat) * 180) / Math.PI;
 
-const canUseStorage = (storage: Storage | undefined) =>
-  Boolean(storage?.getItem) && Boolean(storage?.setItem);
+const toDriverPoint = (point: GeoPoint, heading: number): DriverLocationPoint => ({
+  lat: point.lat,
+  lng: point.lng,
+  heading,
+});
 
-const isExpiredRequestedRide = (createdAt: string) =>
-  Date.now() - new Date(createdAt).getTime() >= REQUEST_MATCH_TIMEOUT_MS;
-
-const toRideState = (status: string | null | undefined): ActiveRideSession["rideState"] => {
-  if (status === "accepted") return "matched";
-  if (status === "in_progress") return "in-trip";
-  if (status === "completed") return "completed";
-  if (status === "cancelled" || status === "declined") return "failed";
-  return "searching";
-};
-
-const buildFareEstimateFromRide = (ride: RideHydrationRecord): FareEstimate => {
-  const baseFare = Number(ride.base_fare ?? 0);
-  const distanceCost = Number(ride.distance_cost ?? 0);
-  const timeCost = Number(ride.time_cost ?? 0);
-  const bookingFee = Number(ride.booking_fee ?? 0);
-  const surgeMultiplier = Number(ride.surge_multiplier ?? 1);
-  const fallbackSubtotal = (baseFare + distanceCost + timeCost) * surgeMultiplier + bookingFee;
-  const total = Number(ride.fare ?? fallbackSubtotal);
-  const vehicleType = (ride.vehicle_type as VehicleType | null) ?? "economy";
-
+const toMatchedDriver = ({ profile, driver, vehicle }: Match): MatchedDriver => {
+  const name = profile.display_name ?? "Your driver";
   return {
-    distanceKm: Number(ride.distance_km ?? 0),
-    durationMinutes: Number(ride.duration_minutes ?? 0),
-    vehicleType,
-    nearbyDrivers: 0,
-    breakdown: {
-      baseFare,
-      distanceCost,
-      timeCost,
-      surgeMultiplier,
-      bookingFee,
-      subtotal: total - bookingFee,
-      total,
-    },
-  };
-};
-
-const buildHydratedRideSession = (ride: RideHydrationRecord): ActiveRideSession | null => {
-  if (
-    ride.pickup_lat == null ||
-    ride.pickup_lng == null ||
-    ride.dropoff_lat == null ||
-    ride.dropoff_lng == null
-  ) {
-    return null;
-  }
-
-  const rideState = toRideState(ride.status);
-  const requestMessage =
-    rideState === "matched"
-      ? "Driver accepted your trip"
-      : rideState === "in-trip"
-      ? `We are heading to ${ride.dropoff_address}`
-      : rideState === "completed"
-      ? "You have arrived at your destination."
-      : rideState === "failed"
-      ? ride.failure_reason?.trim() || RETRY_REQUEST_MESSAGE
-      : WAITING_FOR_ACCEPTANCE_MESSAGE;
-
-  return {
-    id: ride.id,
-    rideState,
-    pickupLabel: ride.pickup_address,
-    pickupLocation: {
-      lat: ride.pickup_lat,
-      lng: ride.pickup_lng,
-    },
-    dropoff: ride.dropoff_address,
-    destinationLocation: {
-      lat: ride.dropoff_lat,
-      lng: ride.dropoff_lng,
-    },
-    bookedFareEstimate: buildFareEstimateFromRide(ride),
-    bookedChargedTotal: Number(ride.fare ?? 0),
-    requestMessage,
-    rideFailureReason: rideState === "failed" ? ride.failure_reason?.trim() || RETRY_REQUEST_MESSAGE : null,
-    usedFreeRide: false,
-    dummyDriverActive: false,
-    dummyDriverLocation: null,
-    usesDummyDriver: false,
-    requestedAt: ride.created_at,
+    name,
+    initials: name
+      .split(/\s+/)
+      .map((part) => part.charAt(0))
+      .join("")
+      .slice(0, 2)
+      .toUpperCase(),
+    rating: driver.rating,
+    vehicle: `${vehicle.color} ${vehicle.make} ${vehicle.model}`,
+    plate: vehicle.plate,
   };
 };
 
@@ -222,35 +133,16 @@ const ensureNotificationPermission = async () => {
 export const ActiveRideProvider = ({ children }: { children: ReactNode }) => {
   const { user } = useAuth();
   const { state: riderAccountState, consumeFreeRideCredit, restoreFreeRideCredit } = useRiderAccount();
-  const isDemoUser = isDemoAuthUser(user);
   const storageKey = useMemo(() => getStorageKey(user?.id), [user?.id]);
   const [currentRide, setCurrentRide] = useState<ActiveRideSession | null>(null);
-  const [storageChecked, setStorageChecked] = useState(false);
   const promptKeyRef = useRef<string | null>(null);
-  const acceptTimeoutRef = useRef<number | null>(null);
-  const moveIntervalRef = useRef<number | null>(null);
-  const phaseTimeoutRef = useRef<number | null>(null);
+  /** Bumped to stop the trip that is running, when the rider cancels, resets or signs out. */
+  const tripRunRef = useRef(0);
   const currentRideRef = useRef<ActiveRideSession | null>(null);
+  currentRideRef.current = currentRide;
 
-  useEffect(() => {
-    currentRideRef.current = currentRide;
-  }, [currentRide]);
-
-  const clearDummyTimers = () => {
-    if (acceptTimeoutRef.current != null) {
-      window.clearTimeout(acceptTimeoutRef.current);
-      acceptTimeoutRef.current = null;
-    }
-
-    if (moveIntervalRef.current != null) {
-      window.clearInterval(moveIntervalRef.current);
-      moveIntervalRef.current = null;
-    }
-
-    if (phaseTimeoutRef.current != null) {
-      window.clearTimeout(phaseTimeoutRef.current);
-      phaseTimeoutRef.current = null;
-    }
+  const stopTrip = () => {
+    tripRunRef.current += 1;
   };
 
   const notifyTripStatus = (
@@ -275,450 +167,177 @@ export const ActiveRideProvider = ({ children }: { children: ReactNode }) => {
     if (!document.hidden || Notification.permission !== "granted") return;
 
     try {
-      new Notification(title, {
-        body,
-        tag: `ride-status-${rideId}`,
-      });
+      new Notification(title, { body, tag: `ride-status-${rideId}` });
     } catch {
       // Browser notifications are a best effort enhancement.
     }
   };
 
-  const restoreFreeRideIfNeeded = (reason: string) => {
-    setCurrentRide((existing) => {
-      if (!existing?.usedFreeRide) return existing;
-      restoreFreeRideCredit(reason);
-      return {
-        ...existing,
-        usedFreeRide: false,
-      };
-    });
-  };
-
-  const applyRideUpdate = (
-    updater: (existing: ActiveRideSession) => ActiveRideSession | null
-  ) => {
+  const applyRideUpdate = (updater: (existing: ActiveRideSession) => ActiveRideSession) => {
     setCurrentRide((existing) => (existing ? updater(existing) : existing));
   };
 
-  const failRideLocally = (reason: string, shouldRestoreCredit = true) => {
-    if (shouldRestoreCredit) {
-      restoreFreeRideIfNeeded(reason);
+  const failRideLocally = (rideId: string, reason: string) => {
+    if (currentRideRef.current?.id === rideId && currentRideRef.current.usedFreeRide) {
+      currentRideRef.current = { ...currentRideRef.current, usedFreeRide: false };
+      restoreFreeRideCredit(reason);
     }
-
-    applyRideUpdate((existing) => ({
-      ...existing,
-      rideState: "failed",
-      requestMessage: reason,
-      rideFailureReason: reason,
-      dummyDriverActive: false,
-      dummyDriverLocation: null,
-    }));
-
-    const ride = currentRideRef.current;
-    if (ride) {
-      notifyTripStatus(ride.id, "Trip update", reason, "error");
-    }
-  };
-
-  const expireRequestedRide = async (rideId: string) => {
-    if (rideId.startsWith("demo-ride-")) {
-      return true;
-    }
-
-    const { error } = await supabase
-      .from("rides")
-      .update({ status: "declined", failure_reason: RETRY_REQUEST_MESSAGE })
-      .eq("id", rideId)
-      .eq("status", "requested");
-
-    return !error;
-  };
-
-  const syncRideFromStatus = (status: string | null | undefined, failureReason?: string | null) => {
-    const ride = currentRideRef.current;
-    if (!ride) return;
-
-    if (status === "requested") {
-      applyRideUpdate((existing) => ({
+    setCurrentRide((existing) => {
+      if (!existing) return existing;
+      return {
         ...existing,
-        rideState: "searching",
-        requestMessage: WAITING_FOR_ACCEPTANCE_MESSAGE,
-        rideFailureReason: null,
-      }));
-      return;
-    }
-
-    if (status === "accepted") {
-      applyRideUpdate((existing) => ({
-        ...existing,
-        rideState: "matched",
-        requestMessage: "Driver accepted your trip",
-        rideFailureReason: null,
-      }));
-      notifyTripStatus(ride.id, "Driver found", "A driver accepted your trip.", "success");
-      return;
-    }
-
-    if (status === "in_progress") {
-      applyRideUpdate((existing) => ({
-        ...existing,
-        rideState: "in-trip",
-        requestMessage: `We are heading to ${existing.dropoff}`,
-        rideFailureReason: null,
-      }));
-      notifyTripStatus(ride.id, "Trip in progress", `You are on the way to ${ride.dropoff}.`, "message");
-      return;
-    }
-
-    if (status === "completed") {
-      applyRideUpdate((existing) => ({
-        ...existing,
-        rideState: "completed",
-        requestMessage: "You have arrived at your destination.",
-        rideFailureReason: null,
+        rideState: "failed",
+        requestMessage: reason,
+        rideFailureReason: reason,
         usedFreeRide: false,
-        dummyDriverActive: false,
-        dummyDriverLocation: null,
-      }));
-      notifyTripStatus(ride.id, "Trip completed", "You have arrived at your destination.", "success");
-      return;
-    }
-
-    if (status === "cancelled" || status === "declined") {
-      const resolvedReason = failureReason?.trim() || RETRY_REQUEST_MESSAGE;
-      failRideLocally(resolvedReason, true);
-    }
+        driverLocation: null,
+      };
+    });
+    notifyTripStatus(rideId, "Trip update", reason, "error");
   };
 
-  const startDummyDriverFlow = (rideId: string) => {
-    clearDummyTimers();
-    const isLocalRide = rideId.startsWith("demo-ride-");
+  /**
+   * Plays the trip from the given status to the end: find a driver, drive to
+   * the pickup, start, drive to the drop-off, complete. Every step is written
+   * to the demo data, so Activity and the driver's history stay in step.
+   */
+  const runTrip = async (ride: ActiveRideSession, fromStatus: RideStatus) => {
+    const runId = ++tripRunRef.current;
+    const live = () => tripRunRef.current === runId;
 
-    acceptTimeoutRef.current = window.setTimeout(async () => {
-      if (!isLocalRide) {
-        const { error } = await supabase
-          .from("rides")
-          .update({
-            driver_id: DUMMY_DRIVER_ID,
-            status: "accepted",
-            failure_reason: null,
-          })
-          .eq("id", rideId)
-          .eq("rider_id", user?.id ?? "")
-          .eq("status", "requested");
-
-        if (error) {
-          failRideLocally(DUMMY_DRIVER_ACCEPTANCE_FAILED_MESSAGE, true);
-          return;
-        }
-      }
-
-      applyRideUpdate((existing) => ({
-        ...existing,
-        rideState: "matched",
-        requestMessage: `${DUMMY_DRIVER_NAME} accepted your trip`,
-        rideFailureReason: null,
-        dummyDriverActive: true,
-        dummyDriverLocation: DUMMY_DRIVER_START,
-      }));
-
-      notifyTripStatus(rideId, "Driver found", `${DUMMY_DRIVER_NAME} accepted your trip.`, "success");
-
-      let step = 0;
-      moveIntervalRef.current = window.setInterval(() => {
-        const activeRide = currentRideRef.current;
-        if (!activeRide) {
-          clearDummyTimers();
-          return;
-        }
-
-        step += 1;
-        const progress = Math.min(step / DUMMY_DRIVER_STEP_COUNT, 1);
-
+    const drive = async (from: GeoPoint, to: GeoPoint) => {
+      const heading = bearing(from, to);
+      for (let step = 1; step <= DRIVE_STEP_COUNT; step += 1) {
+        await pause(DRIVE_STEP_MS);
+        if (!live()) return false;
+        const progress = step / DRIVE_STEP_COUNT;
         applyRideUpdate((existing) => ({
           ...existing,
-          dummyDriverLocation: {
-            lat: DUMMY_DRIVER_START.lat + (existing.pickupLocation.lat - DUMMY_DRIVER_START.lat) * progress,
-            lng: DUMMY_DRIVER_START.lng + (existing.pickupLocation.lng - DUMMY_DRIVER_START.lng) * progress,
-            heading: DUMMY_DRIVER_START.heading,
+          driverLocation: {
+            lat: from.lat + (to.lat - from.lat) * progress,
+            lng: from.lng + (to.lng - from.lng) * progress,
+            heading,
           },
         }));
+      }
+      return true;
+    };
 
-        if (progress < 1) return;
+    try {
+      let status = fromStatus;
+      let driverStart = ride.driverStart;
 
-        if (moveIntervalRef.current != null) {
-          window.clearInterval(moveIntervalRef.current);
-          moveIntervalRef.current = null;
+      if (status === "requested") {
+        const match = await demoService.matching.assign(ride.id);
+        if (!live()) return;
+
+        if (!match) {
+          const declined = await demoService.rides.get(ride.id);
+          if (live()) failRideLocally(ride.id, declined?.failure_reason?.trim() || RETRY_REQUEST_MESSAGE);
+          return;
         }
+
+        const driver = toMatchedDriver(match);
+        driverStart = toDriverPoint(match.location, match.location.heading ?? 0);
+        const start = driverStart;
+        applyRideUpdate((existing) => ({
+          ...existing,
+          rideState: "matched",
+          requestMessage: `${driver.name} accepted your trip`,
+          rideFailureReason: null,
+          driver,
+          driverStart: start,
+          driverLocation: start,
+        }));
+        notifyTripStatus(ride.id, "Driver found", `${driver.name} accepted your trip.`, "success");
+        status = "accepted";
+      }
+
+      if (status === "accepted") {
+        if (!(await drive(driverStart ?? ride.pickupLocation, ride.pickupLocation))) return;
 
         applyRideUpdate((existing) => ({
           ...existing,
           rideState: "arriving",
-          requestMessage: `${DUMMY_DRIVER_NAME} has arrived. Starting your trip...`,
-          dummyDriverLocation: {
-            lat: existing.pickupLocation.lat,
-            lng: existing.pickupLocation.lng,
-            heading: DUMMY_DRIVER_START.heading,
-          },
+          requestMessage: `${existing.driver?.name ?? "Your driver"} has arrived. Starting your trip...`,
         }));
+        await pause(PICKUP_WAIT_MS);
+        if (!live()) return;
 
-        phaseTimeoutRef.current = window.setTimeout(async () => {
-          const latestRide = currentRideRef.current;
-          if (!latestRide) return;
+        await demoService.rides.start(ride.id);
+        if (!live()) return;
+        applyRideUpdate((existing) => ({
+          ...existing,
+          rideState: "in-trip",
+          requestMessage: `We are heading to ${existing.dropoff}`,
+          driverLocation: toDriverPoint(existing.pickupLocation, bearing(existing.pickupLocation, existing.destinationLocation)),
+        }));
+        notifyTripStatus(ride.id, "Trip in progress", `You are on the way to ${ride.dropoff}.`);
+        status = "in_progress";
+      }
 
-          if (!isLocalRide) {
-            const { error: inTripError } = await supabase
-              .from("rides")
-              .update({ status: "in_progress", failure_reason: null })
-              .eq("id", rideId)
-              .eq("rider_id", user?.id ?? "");
+      if (status === "in_progress") {
+        if (!(await drive(ride.pickupLocation, ride.destinationLocation))) return;
 
-            if (inTripError) {
-              failRideLocally("The trip could not start properly. Please try again.", true);
-              return;
-            }
-          }
-
-          applyRideUpdate((existing) => ({
-            ...existing,
-            rideState: "in-trip",
-            requestMessage: `We are heading to ${existing.dropoff}`,
-            rideFailureReason: null,
-          }));
-
-          let destinationStep = 0;
-          moveIntervalRef.current = window.setInterval(() => {
-            const inProgressRide = currentRideRef.current;
-            if (!inProgressRide) {
-              clearDummyTimers();
-              return;
-            }
-
-            destinationStep += 1;
-            const progressToDestination = Math.min(destinationStep / DUMMY_DRIVER_STEP_COUNT, 1);
-
-            applyRideUpdate((existing) => ({
-              ...existing,
-              dummyDriverLocation: {
-                lat:
-                  existing.pickupLocation.lat +
-                  (existing.destinationLocation.lat - existing.pickupLocation.lat) * progressToDestination,
-                lng:
-                  existing.pickupLocation.lng +
-                  (existing.destinationLocation.lng - existing.pickupLocation.lng) * progressToDestination,
-                heading: DUMMY_DRIVER_START.heading,
-              },
-            }));
-
-            if (progressToDestination < 1) return;
-
-            if (moveIntervalRef.current != null) {
-              window.clearInterval(moveIntervalRef.current);
-              moveIntervalRef.current = null;
-            }
-
-            if (!isLocalRide) {
-              void supabase
-                .from("rides")
-                .update({
-                  status: "completed",
-                  completed_at: new Date().toISOString(),
-                  failure_reason: null,
-                })
-                .eq("id", rideId)
-                .eq("rider_id", user?.id ?? "");
-            }
-
-            applyRideUpdate((existing) => ({
-              ...existing,
-              rideState: "completed",
-              requestMessage: "You have arrived at your destination.",
-              rideFailureReason: null,
-              usedFreeRide: false,
-              dummyDriverActive: false,
-            }));
-
-            notifyTripStatus(rideId, "Trip completed", "You have arrived at your destination.", "success");
-          }, DUMMY_DRIVER_STEP_MS);
-        }, DUMMY_PICKUP_WAIT_MS);
-      }, DUMMY_DRIVER_STEP_MS);
-    }, DUMMY_ACCEPT_DELAY_MS);
-  };
-
-  const resumeDummyFlow = (status: string | null | undefined) => {
-    if (!currentRideRef.current?.usesDummyDriver || isTerminalRideState(currentRideRef.current.rideState)) return;
-
-    if (status === "requested") {
-      startDummyDriverFlow(currentRideRef.current.id);
-      return;
-    }
-
-    if (status === "accepted") {
-      applyRideUpdate((existing) => ({
-        ...existing,
-        dummyDriverActive: true,
-        dummyDriverLocation: DUMMY_DRIVER_START,
-      }));
-      return;
-    }
-
-    if (status === "in_progress") {
-      applyRideUpdate((existing) => ({
-        ...existing,
-        rideState: "in-trip",
-        requestMessage: `We are heading to ${existing.dropoff}`,
-        dummyDriverActive: true,
-        dummyDriverLocation: {
-          lat: existing.pickupLocation.lat,
-          lng: existing.pickupLocation.lng,
-          heading: DUMMY_DRIVER_START.heading,
-        },
-      }));
+        await demoService.rides.complete(ride.id);
+        if (!live()) return;
+        applyRideUpdate((existing) => ({
+          ...existing,
+          rideState: "completed",
+          requestMessage: "You have arrived at your destination.",
+          rideFailureReason: null,
+          usedFreeRide: false,
+        }));
+        notifyTripStatus(ride.id, "Trip completed", "You have arrived at your destination.", "success");
+      }
+    } catch {
+      if (live()) failRideLocally(ride.id, TRIP_ERROR_MESSAGE);
     }
   };
 
+  // Pick a trip back up after a reload, from wherever the demo data says it is.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (!canUseStorage(window.localStorage)) {
-      setCurrentRide(null);
-      setStorageChecked(true);
-      return;
-    }
+    if (typeof window === "undefined" || !canUseStorage(window.localStorage)) return;
 
     let cancelled = false;
+    stopTrip();
+    promptKeyRef.current = null;
 
-    const loadStoredRide = async () => {
-      setStorageChecked(false);
-
+    const resume = async () => {
       try {
-        const rawValue = window.localStorage.getItem(storageKey);
-        const storedRide = rawValue ? (JSON.parse(rawValue) as ActiveRideSession) : null;
+        const raw = window.localStorage.getItem(storageKey);
+        const stored = raw ? (JSON.parse(raw) as ActiveRideSession) : null;
+        const ride = stored ? await demoService.rides.get(stored.id) : null;
+        if (cancelled) return;
 
-        if (!storedRide || isTerminalRideState(storedRide.rideState)) {
-          if (!cancelled) {
-            setCurrentRide(null);
-            promptKeyRef.current = null;
-            setStorageChecked(true);
-          }
-          return;
-        }
-
-        if (isLocalOnlyRide(storedRide)) {
-          if (!cancelled) {
-            setCurrentRide(storedRide);
-            promptKeyRef.current = null;
-            setStorageChecked(true);
-          }
-          return;
-        }
-
-        const { data } = await supabase
-          .from("rides")
-          .select("status, failure_reason, created_at")
-          .eq("id", storedRide.id)
-          .maybeSingle();
-
-        if (!data) {
-          if (!cancelled) {
-            setCurrentRide(null);
-            promptKeyRef.current = null;
-            setStorageChecked(true);
-          }
-          return;
-        }
-
-        if (data.status === "requested") {
-          if (data.created_at && isExpiredRequestedRide(data.created_at)) {
-            await expireRequestedRide(storedRide.id);
-            if (!cancelled) {
-              setCurrentRide(null);
-              promptKeyRef.current = null;
-              setStorageChecked(true);
-            }
-            return;
-          }
-
-          if (!cancelled) {
-            setCurrentRide({
-              ...storedRide,
-              rideState: "searching",
-              requestMessage: WAITING_FOR_ACCEPTANCE_MESSAGE,
-              rideFailureReason: null,
-              requestedAt: data.created_at ?? storedRide.requestedAt,
-            });
-            promptKeyRef.current = null;
-            setStorageChecked(true);
-          }
-          return;
-        }
-
-        if (data.status === "accepted" || data.status === "in_progress") {
-          if (!cancelled) {
-            setCurrentRide({
-              ...storedRide,
-              rideState: data.status === "accepted" ? "matched" : "in-trip",
-              requestMessage:
-                data.status === "accepted"
-                  ? "Driver accepted your trip"
-                  : `We are heading to ${storedRide.dropoff}`,
-              rideFailureReason: null,
-            });
-            promptKeyRef.current = null;
-            setStorageChecked(true);
-          }
-          return;
-        }
-
-        if (!cancelled) {
+        if (!stored || !ride || !["requested", "accepted", "in_progress"].includes(ride.status)) {
           setCurrentRide(null);
-          promptKeyRef.current = null;
-          setStorageChecked(true);
+          return;
         }
+
+        const session: ActiveRideSession = {
+          ...stored,
+          rideState: ride.status === "requested" ? "searching" : ride.status === "accepted" ? "matched" : "in-trip",
+        };
+        setCurrentRide(session);
+        void runTrip(session, ride.status);
       } catch {
-        if (!cancelled) {
-          setCurrentRide(null);
-          setStorageChecked(true);
-        }
+        if (!cancelled) setCurrentRide(null);
       }
     };
 
-    void loadStoredRide();
+    void resume();
 
     return () => {
       cancelled = true;
+      stopTrip();
     };
+    // runTrip only uses refs and state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey]);
 
   useEffect(() => {
-    if (isDemoUser) return;
-    if (!storageChecked || !user?.id || currentRide) return;
-
-    const hydrateRideFromDatabase = async () => {
-      const { data } = await supabase
-        .from("rides")
-        .select(
-          "id, status, failure_reason, pickup_address, pickup_lat, pickup_lng, dropoff_address, dropoff_lat, dropoff_lng, fare, base_fare, distance_cost, time_cost, surge_multiplier, booking_fee, distance_km, duration_minutes, vehicle_type, created_at"
-        )
-        .eq("rider_id", user.id)
-        .in("status", ["accepted", "in_progress"])
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      const rideRecord = data as RideHydrationRecord | null;
-      const hydratedRide = rideRecord ? buildHydratedRideSession(rideRecord) : null;
-      if (hydratedRide) {
-        setCurrentRide(hydratedRide);
-      }
-    };
-
-    void hydrateRideFromDatabase();
-  }, [currentRide, isDemoUser, storageChecked, user?.id]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (!canUseStorage(window.localStorage)) return;
+    if (typeof window === "undefined" || !canUseStorage(window.localStorage)) return;
 
     if (currentRide) {
       window.localStorage.setItem(storageKey, JSON.stringify(currentRide));
@@ -727,249 +346,94 @@ export const ActiveRideProvider = ({ children }: { children: ReactNode }) => {
     }
   }, [currentRide, storageKey]);
 
-  useEffect(() => {
-    return () => {
-      clearDummyTimers();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!currentRide) return;
-
-    if (isLocalOnlyRide(currentRide)) {
-      if (currentRide.usesDummyDriver) {
-        const resumeStatus =
-          currentRide.rideState === "searching"
-            ? "requested"
-            : currentRide.rideState === "matched" || currentRide.rideState === "arriving"
-            ? "accepted"
-            : currentRide.rideState === "in-trip"
-            ? "in_progress"
-            : currentRide.rideState === "completed"
-            ? "completed"
-            : "declined";
-        resumeDummyFlow(resumeStatus);
-      }
-      return;
-    }
-
-    const fetchRideStatus = async () => {
-      const { data } = await supabase
-        .from("rides")
-        .select("status, failure_reason, created_at")
-        .eq("id", currentRide.id)
-        .maybeSingle();
-
-      if (data?.status === "requested" && data.created_at && isExpiredRequestedRide(data.created_at)) {
-        const expired = await expireRequestedRide(currentRide.id);
-        if (expired) {
-          failRideLocally(RETRY_REQUEST_MESSAGE, true);
-          return;
-        }
-      }
-
-      const status = data?.status;
-      syncRideFromStatus(status, data?.failure_reason ?? null);
-
-      if (currentRide.usesDummyDriver) {
-        resumeDummyFlow(status);
-      }
-    };
-
-    void fetchRideStatus();
-
-    const channel = supabase
-      .channel(`active-ride-${currentRide.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "rides",
-          filter: `id=eq.${currentRide.id}`,
-        },
-        (payload) => {
-          const status = String(payload.new.status ?? "");
-          const failureReason =
-            typeof payload.new.failure_reason === "string" ? payload.new.failure_reason : null;
-          syncRideFromStatus(status, failureReason);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [currentRide?.id]);
-
-  useEffect(() => {
-    if (!currentRide) return;
-    if (currentRide.rideState !== "searching") return;
-    if (isLocalOnlyRide(currentRide)) return;
-
-    const remainingMs =
-      REQUEST_MATCH_TIMEOUT_MS - (Date.now() - new Date(currentRide.requestedAt).getTime());
-
-    const timeout = window.setTimeout(async () => {
-      const activeRide = currentRideRef.current;
-      if (!activeRide) return;
-
-      const { data } = await supabase
-        .from("rides")
-        .select("status")
-        .eq("id", activeRide.id)
-        .maybeSingle();
-
-      if (data?.status !== "requested") return;
-
-      const { error } = await supabase
-        .from("rides")
-        .update({ status: "declined", failure_reason: RETRY_REQUEST_MESSAGE })
-        .eq("id", activeRide.id)
-        .eq("status", "requested");
-
-      if (!error) {
-        failRideLocally(RETRY_REQUEST_MESSAGE, true);
-      }
-    }, Math.max(0, remainingMs));
-
-    return () => {
-      window.clearTimeout(timeout);
-    };
-  }, [currentRide?.id, currentRide?.requestedAt, currentRide?.rideState]);
-
   const startRideRequest = async ({
     pickupLabel,
     pickupLocation,
     dropoff,
     destinationLocation,
     selectedFareEstimate,
-    effectiveNearbyDriverCount,
-    nearbyDriversLength,
   }: StartRideRequestParams) => {
     if (!user) {
       toast.error("You must be signed in to request a ride");
       return false;
     }
 
-    if (!isDemoUser && effectiveNearbyDriverCount === 0) {
-      toast.error(NO_DRIVERS_MESSAGE);
-      return false;
-    }
-
     const shouldUseFreeRide = riderAccountState.freeRideCredits > 0;
     const bookedChargedTotal = shouldUseFreeRide ? 0 : selectedFareEstimate.breakdown.total;
+    const paymentMethod = riderAccountState.preferredPaymentMethod;
 
-    let rideId = `demo-ride-${Date.now()}`;
-
-    if (!isDemoUser) {
-      const { data, error } = await supabase
-        .from("rides")
-        .insert({
-          rider_id: user.id,
-          pickup_address: pickupLabel,
-          dropoff_address: dropoff,
-          pickup_lat: pickupLocation.lat,
-          pickup_lng: pickupLocation.lng,
-          dropoff_lat: destinationLocation.lat,
-          dropoff_lng: destinationLocation.lng,
-          fare: bookedChargedTotal,
-          base_fare: selectedFareEstimate.breakdown.baseFare,
-          booking_fee: selectedFareEstimate.breakdown.bookingFee,
-          distance_cost: selectedFareEstimate.breakdown.distanceCost,
-          time_cost: selectedFareEstimate.breakdown.timeCost,
-          surge_multiplier: selectedFareEstimate.breakdown.surgeMultiplier,
-          distance_km: selectedFareEstimate.distanceKm,
-          duration_minutes: selectedFareEstimate.durationMinutes,
-          vehicle_type: selectedFareEstimate.vehicleType,
-          failure_reason: null,
-          status: "requested",
-        })
-        .select("id")
-        .single();
-
-      if (error || !data) {
-        toast.error(error?.message || "Failed to request ride");
-        return false;
+    try {
+      if (bookedChargedTotal > 0 && isDemoCard(paymentMethod)) {
+        const payment = await demoService.payments.charge(paymentMethod, bookedChargedTotal);
+        if (payment.status === "failed") {
+          toast.error("Payment declined", { description: payment.reason ?? undefined });
+          return false;
+        }
       }
 
-      rideId = data.id;
+      const ride = await demoService.rides.request({
+        riderId: user.id,
+        pickup: { address: pickupLabel, ...pickupLocation },
+        dropoff: { address: dropoff, ...destinationLocation },
+        vehicleType: selectedFareEstimate.vehicleType,
+        quote: selectedFareEstimate,
+        fare: bookedChargedTotal,
+      });
+
+      const usedFreeRide = shouldUseFreeRide && consumeFreeRideCredit(selectedFareEstimate.breakdown.total, dropoff);
+
+      const session: ActiveRideSession = {
+        id: ride.id,
+        rideState: "searching",
+        pickupLabel,
+        pickupLocation,
+        dropoff,
+        destinationLocation,
+        bookedFareEstimate: selectedFareEstimate,
+        bookedChargedTotal,
+        requestMessage: WAITING_FOR_ACCEPTANCE_MESSAGE,
+        rideFailureReason: null,
+        usedFreeRide,
+        driver: null,
+        driverStart: null,
+        driverLocation: null,
+        requestedAt: ride.requested_at,
+      };
+
+      setCurrentRide(session);
+      promptKeyRef.current = null;
+      void ensureNotificationPermission();
+      void runTrip(session, "requested");
+      return true;
+    } catch {
+      toast.error("Failed to request ride. Please try again.");
+      return false;
     }
-
-    const usedFreeRide =
-      shouldUseFreeRide && consumeFreeRideCredit(selectedFareEstimate.breakdown.total, dropoff);
-
-    const nextRide: ActiveRideSession = {
-      id: rideId,
-      rideState: "searching",
-      pickupLabel,
-      pickupLocation,
-      dropoff,
-      destinationLocation,
-      bookedFareEstimate: selectedFareEstimate,
-      bookedChargedTotal,
-      requestMessage: WAITING_FOR_ACCEPTANCE_MESSAGE,
-      rideFailureReason: null,
-      usedFreeRide,
-      dummyDriverActive: false,
-      dummyDriverLocation: null,
-      usesDummyDriver: isDemoUser || (ENABLE_DUMMY_DRIVER && nearbyDriversLength === 0),
-      requestedAt: new Date().toISOString(),
-    };
-
-    setCurrentRide(nextRide);
-    promptKeyRef.current = null;
-    void ensureNotificationPermission();
-
-    if (nextRide.usesDummyDriver) {
-      startDummyDriverFlow(nextRide.id);
-    }
-
-    return true;
   };
 
   const cancelRide = async () => {
-    const activeRide = currentRideRef.current;
+    const activeRide = currentRide;
     if (!activeRide) return false;
 
-    if (isLocalOnlyRide(activeRide)) {
-      clearDummyTimers();
-      failRideLocally(USER_CANCELLED_MESSAGE, true);
-      notifyTripStatus(activeRide.id, "Trip cancelled", USER_CANCELLED_MESSAGE, "message");
-      return true;
+    stopTrip();
+    try {
+      await demoService.rides.cancel(activeRide.id, "rider", USER_CANCELLED_MESSAGE);
+    } catch {
+      // The ride may have ended already; the rider still leaves it.
     }
 
-    const { error } = await supabase
-      .from("rides")
-      .update({ status: "cancelled", failure_reason: USER_CANCELLED_MESSAGE })
-      .eq("id", activeRide.id);
-
-    if (error) {
-      toast.error("We couldn't cancel the ride right now.");
-      return false;
-    }
-
-    clearDummyTimers();
-    failRideLocally(USER_CANCELLED_MESSAGE, true);
-    notifyTripStatus(activeRide.id, "Trip cancelled", USER_CANCELLED_MESSAGE, "message");
+    failRideLocally(activeRide.id, USER_CANCELLED_MESSAGE);
+    notifyTripStatus(activeRide.id, "Trip cancelled", USER_CANCELLED_MESSAGE);
     return true;
   };
 
   const resetRide = () => {
-    clearDummyTimers();
+    stopTrip();
     promptKeyRef.current = null;
     setCurrentRide(null);
   };
 
-  const value = useMemo<ActiveRideContextValue>(
-    () => ({
-      currentRide,
-      startRideRequest,
-      cancelRide,
-      resetRide,
-    }),
-    [cancelRide, currentRide, resetRide, startRideRequest]
-  );
+  const value: ActiveRideContextValue = { currentRide, startRideRequest, cancelRide, resetRide };
 
   return <ActiveRideContext.Provider value={value}>{children}</ActiveRideContext.Provider>;
 };

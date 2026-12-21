@@ -1,5 +1,6 @@
 import { Phone, MessageSquare, Star, Clock } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { MatchedDriver } from "@/hooks/useActiveRide";
 
 interface DriverLocation {
   lat: number;
@@ -10,7 +11,7 @@ interface DriverLocation {
 interface DriverCardProps {
   onCancel: () => void;
   driverLocation?: DriverLocation | null;
-  driverName?: string;
+  driver?: MatchedDriver;
   destinationLabel?: string;
   tripPhase?: "pickup" | "arrived" | "destination";
 }
@@ -34,10 +35,11 @@ const formatEta = (seconds: number): string => {
 const DriverCard = ({
   onCancel,
   driverLocation,
-  driverName = "Michael K.",
+  driver,
   destinationLabel,
   tripPhase = "pickup",
 }: DriverCardProps) => {
+  const driverName = driver?.name ?? "Your driver";
   const [etaSeconds, setEtaSeconds] = useState(() => estimateEta(driverLocation));
 
   useEffect(() => {
@@ -92,7 +94,7 @@ const DriverCard = ({
         </div>
         <div className="shrink-0 flex items-center gap-1 text-sm text-foreground font-medium tabular-nums">
           <Star className="w-4 h-4 fill-foreground" />
-          4.98
+          {driver ? driver.rating.toFixed(2) : "–"}
         </div>
       </div>
 
@@ -105,11 +107,11 @@ const DriverCard = ({
 
       <div className="flex items-center gap-3 rounded-xl bg-secondary border border-border p-3">
         <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center text-foreground font-bold text-sm">
-          MK
+          {driver?.initials ?? "–"}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-foreground">Toyota Camry</p>
-          <p className="text-xs text-muted-foreground tabular-nums">ABC · 1234</p>
+          <p className="text-sm font-semibold text-foreground">{driver?.vehicle ?? "Finding your car"}</p>
+          <p className="text-xs text-muted-foreground tabular-nums">{driver?.plate ?? ""}</p>
         </div>
         <div className="shrink-0 flex gap-2">
           <button className="h-9 w-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center">

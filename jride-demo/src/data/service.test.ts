@@ -175,6 +175,49 @@ describe("rides", () => {
   });
 });
 
+describe("driver side", () => {
+  it("creates a request from another seeded rider at the place nearest the driver", async () => {
+    const near = place("ct-station");
+    const ride = await service.rides.simulateRequest(near);
+    expect(ride.status).toBe("requested");
+    expect(ride.rider_id).not.toBe(DEMO_RIDER_ID);
+    const rider = await service.profiles.get(ride.rider_id);
+    expect(await service.roles.get(ride.rider_id)).toEqual(["rider"]);
+    expect(rider?.display_name).toBeTruthy();
+    expect(ride.pickup_address).toBe(near.address);
+    expect(ride.dropoff_address).not.toBe(near.address);
+  });
+
+  it("lets an online driver accept a request and links their location to it", async () => {
+    await service.drivers.setLocation(DEMO_DRIVER_ID, place("ct-station"));
+    const request = await service.rides.simulateRequest(place("ct-station"));
+    const accepted = await service.matching.accept(request.id, DEMO_DRIVER_ID);
+    expect(accepted.status).toBe("accepted");
+    expect(accepted.driver_id).toBe(DEMO_DRIVER_ID);
+    const locations = await service.drivers.locations();
+    expect(locations.find((l) => l.driver_id === DEMO_DRIVER_ID)?.ride_id).toBe(request.id);
+  });
+
+  it("refuses an accept from a driver who is offline", async () => {
+    const request = await service.rides.simulateRequest(place("ct-station"));
+    await expect(service.matching.accept(request.id, DEMO_DRIVER_ID)).rejects.toMatchObject({ code: "invalid_state" });
+  });
+
+  it("stores the rider's accepted quote and charged amount", async () => {
+    const [quote] = await service.rides.quote(place("ct-station"), place("camps-bay"));
+    const ride = await service.rides.request({
+      riderId: DEMO_RIDER_ID,
+      pickup: place("ct-station"),
+      dropoff: place("camps-bay"),
+      vehicleType: "economy",
+      quote: { ...quote, breakdown: { ...quote.breakdown, surgeMultiplier: 1.42 } },
+      fare: 0,
+    });
+    expect(ride.surge_multiplier).toBe(1.42);
+    expect(ride.fare).toBe(0);
+  });
+});
+
 describe("drivers", () => {
   it("returns a driver with profile, rating and vehicle", async () => {
     const driver = await service.drivers.get(DEMO_DRIVER_ID);

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Star, DollarSign } from "lucide-react";
 import { motion } from "framer-motion";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 import { toast } from "sonner";
 import { formatCurrencyZAR, VEHICLE_PRICING, type FareEstimate } from "@/lib/fare";
 import { useRiderAccount } from "@/hooks/useRiderAccount";
@@ -28,27 +28,10 @@ const TripSummary = ({ rideId, pickup, dropoff, fareEstimate, chargedTotal, onDo
     }
 
     setSubmitting(true);
-    const { breakdown } = fareEstimate;
 
-    const { error } = await supabase
-      .from("rides")
-      .update({
-        rating,
-        status: "completed",
-        completed_at: new Date().toISOString(),
-        fare: chargedTotal ?? breakdown.total,
-        distance_km: fareEstimate.distanceKm,
-        duration_minutes: fareEstimate.durationMinutes,
-        surge_multiplier: breakdown.surgeMultiplier,
-        vehicle_type: fareEstimate.vehicleType,
-        base_fare: breakdown.baseFare,
-        distance_cost: breakdown.distanceCost,
-        time_cost: breakdown.timeCost,
-        booking_fee: breakdown.bookingFee,
-      })
-      .eq("id", rideId);
-
-    if (error) {
+    try {
+      await demoService.rides.rate(rideId, rating);
+    } catch {
       toast.error("Failed to submit rating");
       setSubmitting(false);
       return;

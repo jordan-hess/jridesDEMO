@@ -41,50 +41,26 @@ describe("RideConfirm payment methods", () => {
       </RiderAccountProvider>
     );
 
-  it("switches to Apple Pay, Google Pay, Capitec Pay, and Cash", () => {
+  it("defaults to the demo Visa and switches to the declined card or another method", () => {
     renderRideConfirm();
+    expect(screen.getByRole("button", { name: /visa •••• 4242/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /change/i }));
-    fireEvent.click(screen.getByRole("button", { name: /apple pay/i }));
-    expect(screen.getByRole("button", { name: /apple pay/i })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /change/i }));
-    fireEvent.click(screen.getByRole("button", { name: /google pay/i }));
-    expect(screen.getByRole("button", { name: /google pay/i })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /change/i }));
-    fireEvent.click(screen.getByRole("button", { name: /capitec pay/i }));
-    expect(screen.getByRole("button", { name: /capitec pay/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /always declined/i }));
+    expect(screen.getByRole("button", { name: /mastercard •••• 0002/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /change/i }));
     fireEvent.click(screen.getByRole("button", { name: /cash pay the driver in cash/i }));
     expect(screen.getByRole("button", { name: /cash change/i })).toBeInTheDocument();
   });
 
-  it("requires enough Mastercard details before applying", () => {
+  it("never asks for a card number, expiry date or CVV", () => {
     renderRideConfirm();
-
     fireEvent.click(screen.getByRole("button", { name: /change/i }));
-    const applyButton = screen.getByRole("button", { name: /apply mastercard/i });
-    expect(applyButton).toBeDisabled();
 
-    fireEvent.change(screen.getByPlaceholderText(/cardholder name/i), {
-      target: { value: "Jordan Hess" },
-    });
-    fireEvent.change(screen.getByPlaceholderText(/card number/i), {
-      target: { value: "5555555555554444" },
-    });
-    fireEvent.change(screen.getByPlaceholderText(/mm\/yy/i), {
-      target: { value: "12/28" },
-    });
-    fireEvent.change(screen.getByPlaceholderText(/cvv/i), {
-      target: { value: "123" },
-    });
-
-    expect(screen.getByRole("button", { name: /apply mastercard/i })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: /apply mastercard/i }));
-
-    expect(screen.getByRole("button", { name: /•••• 4444/i })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/card number/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/mm\/yy/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/cvv/i)).not.toBeInTheDocument();
   });
 
   it("still allows requesting the trip after choosing a payment method", () => {

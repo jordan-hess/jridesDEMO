@@ -7,6 +7,8 @@ import {
   type VehicleType,
 } from "@/lib/fare";
 import { PLACES } from "@/data/seed";
+import { OTHER_RIDERS } from "@/data/seed/people";
+import { nearestPlace, searchPlaces } from "@/data/places";
 import type { DemoStore } from "@/data/store";
 import type {
   AppRole,
@@ -27,6 +29,10 @@ export interface RideRequest {
   pickup: Stop;
   dropoff: Stop;
   vehicleType: VehicleType;
+  /** The quote the rider accepted. Without it the fare is worked out again. */
+  quote?: FareEstimate;
+  /** What the rider pays, when it differs from the quote (a free ride is 0). */
+  fare?: number;
 }
 
 export interface DriverDetails {
@@ -79,6 +85,8 @@ export interface DemoService {
     listForDriver(driverId: string): Promise<Ride[]>;
     quote(pickup: Coordinates, dropoff: Coordinates): Promise<FareEstimate[]>;
     request(request: RideRequest): Promise<Ride>;
+    /** A request from one of the other seeded riders near a point, so the demo driver has someone to pick up. */
+    simulateRequest(near: Coordinates): Promise<Ride>;
     start(rideId: string): Promise<Ride>;
     complete(rideId: string): Promise<Ride>;
     cancel(rideId: string, by: AppRole, reason?: string): Promise<Ride>;
@@ -87,6 +95,8 @@ export interface DemoService {
   matching: {
     /** Gives a requested ride to the nearest free driver of its type, or declines it when there is none. */
     assign(rideId: string): Promise<Match | null>;
+    /** A driver who is online takes a requested ride. */
+    accept(rideId: string, driverId: string): Promise<Ride>;
   };
   drivers: {
     get(driverId: string): Promise<DriverDetails | null>;
@@ -212,7 +222,48 @@ export const createDemoService = ({
       .filter(({ distanceKm }) => distanceKm <= radiusKm)
       .sort((a, b) => a.distanceKm - b.distanceKm);
 
-  const byNewest = (rides: Ride[]) => [...rides].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const insertRide = ({ riderId, pickup, dropoff, vehicleType, quote, fare }: RideRequest): Ride => {
+    const route = quote ?? estimateRoute(pickup, dropoff);
+    const { breakdown } = quote ?? calculateFare(route, vehicleType, freeDriversNear(db(), pickup).length);
+    const createdAt = stamp();
+    const ride: Ride = {
+      id: newId("ride"),
+      rider_id: riderId,
+      driver_id: null,
+      vehicle_id: null,
+      vehicle_type: vehicleType,
+      status: "requested",
+      pickup_address: pickup.address,
+      pickup_lat: pickup.lat,
+      pickup_lng: pickup.lng,
+      dropoff_address: dropoff.address,
+      dropoff_lat: dropoff.lat,
+      dropoff_lng: dropoff.lng,
+      distance_km: route.distanceKm,
+      duration_minutes: route.durationMinutes,
+      base_fare: breakdown.baseFare,
+      distance_cost: breakdown.distanceCost,
+      time_cost: breakdown.timeCost,
+      booking_fee: breakdown.bookingFee,
+      surge_multiplier: breakdown.surgeMultiplier,
+      fare: fare ?? breakdown.total,
+      rating: null,
+      failure_reason: null,
+      promotion_id: null,
+      cancelled_by_role: null,
+      requested_at: createdAt,
+      accepted_at: null,
+      started_at: null,
+      completed_at: null,
+      cancelled_at: null,
+      created_at: createdAt,
+      updated_at: createdAt,
+    };
+    store.update((current) => ({ ...current, rides: [ride, ...current.rides] }));
+    return ride;
+  };
+
+  const byNewest =(rides: Ride[]) => [...rides].sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   return {
     profiles: {
@@ -238,11 +289,7 @@ export const createDemoService = ({
 
     places: {
       search: (query) =>
-        call(() => {
-          const needle = query.trim().toLowerCase();
-          if (!needle) return PLACES;
-          return PLACES.filter((p) => p.name.toLowerCase().includes(needle) || p.address.toLowerCase().includes(needle));
-        }),
+        call(() => searchPlaces(query)),
     },
 
     rides: {
@@ -257,46 +304,15 @@ export const createDemoService = ({
           return VEHICLE_TYPES.map((type) => calculateFare(route, type, nearby));
         }),
 
-      request: ({ riderId, pickup, dropoff, vehicleType }) =>
+      request: (request) => call(() => insertRide(request)),
+
+      simulateRequest: (near) =>
         call(() => {
-          const route = estimateRoute(pickup, dropoff);
-          const { breakdown } = calculateFare(route, vehicleType, freeDriversNear(db(), pickup).length);
-          const createdAt = stamp();
-          const ride: Ride = {
-            id: newId("ride"),
-            rider_id: riderId,
-            driver_id: null,
-            vehicle_id: null,
-            vehicle_type: vehicleType,
-            status: "requested",
-            pickup_address: pickup.address,
-            pickup_lat: pickup.lat,
-            pickup_lng: pickup.lng,
-            dropoff_address: dropoff.address,
-            dropoff_lat: dropoff.lat,
-            dropoff_lng: dropoff.lng,
-            distance_km: route.distanceKm,
-            duration_minutes: route.durationMinutes,
-            base_fare: breakdown.baseFare,
-            distance_cost: breakdown.distanceCost,
-            time_cost: breakdown.timeCost,
-            booking_fee: breakdown.bookingFee,
-            surge_multiplier: breakdown.surgeMultiplier,
-            fare: breakdown.total,
-            rating: null,
-            failure_reason: null,
-            promotion_id: null,
-            cancelled_by_role: null,
-            requested_at: createdAt,
-            accepted_at: null,
-            started_at: null,
-            completed_at: null,
-            cancelled_at: null,
-            created_at: createdAt,
-            updated_at: createdAt,
-          };
-          store.update((current) => ({ ...current, rides: [ride, ...current.rides] }));
-          return ride;
+          const pickup = nearestPlace(near) ?? PLACES[0];
+          const others = PLACES.filter((p) => p.id !== pickup.id);
+          const dropoff = others[Math.floor(random() * others.length)];
+          const rider = OTHER_RIDERS[Math.floor(random() * OTHER_RIDERS.length)];
+          return insertRide({ riderId: rider.userId, pickup, dropoff, vehicleType: "economy" });
         }),
 
       start: (rideId) =>
@@ -384,6 +400,32 @@ export const createDemoService = ({
           };
         });
       },
+
+      accept: (rideId, driverId) =>
+        call(() => {
+          const ride = findRide(rideId);
+          if (ride.status !== "requested") {
+            throw new DemoServiceError("That ride is no longer available.", "invalid_state");
+          }
+          const state = db();
+          const details = driverDetails(state, driverId);
+          if (!details) throw new DemoServiceError(`Driver ${driverId} was not found.`, "not_found");
+          const location = state.driverLocations.find((l) => l.driver_id === driverId);
+          if (!location || location.ride_id) {
+            throw new DemoServiceError("Go online and finish your current trip before accepting another.", "invalid_state");
+          }
+          const acceptedAt = stamp();
+          return patchRide(
+            rideId,
+            { status: "accepted", driver_id: driverId, vehicle_id: details.vehicle.id, accepted_at: acceptedAt },
+            (current) => ({
+              ...current,
+              driverLocations: current.driverLocations.map((l) =>
+                l.driver_id === driverId ? { ...l, ride_id: rideId, updated_at: acceptedAt } : l
+              ),
+            })
+          );
+        }),
     },
 
     drivers: {

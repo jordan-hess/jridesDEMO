@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Clock, Navigation, Star, DollarSign } from "lucide-react";
 import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 import { formatCurrencyZAR } from "@/lib/fare";
 
 interface RideDetail {
@@ -46,20 +46,18 @@ const RideDetailPage = () => {
     if (!id) return;
 
     const fetchRide = async () => {
-      const { data } = await supabase.from("rides").select("*").eq("id", id).single();
-      if (data) {
-        setRide(data as RideDetail);
-        if (data.driver_id) {
-          const { data: profile } = await supabase
-            .from("profiles")
-            .select("display_name, avatar_url")
-            .eq("user_id", data.driver_id)
-            .single();
-
-          if (profile) setDriver(profile);
+      try {
+        const data = await demoService.rides.get(id);
+        if (data) {
+          setRide(data);
+          if (data.driver_id) {
+            const profile = await demoService.profiles.get(data.driver_id);
+            if (profile) setDriver(profile);
+          }
         }
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     void fetchRide();

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Clock, MapPin, ChevronRight, Car } from "lucide-react";
 import { format } from "date-fns";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 import { formatCurrencyZAR } from "@/lib/fare";
 
 interface Ride {
@@ -52,58 +52,35 @@ const Activity = () => {
   useEffect(() => {
     if (!user) return;
 
+    let active = true;
+
     const fetchRides = async () => {
-      const { data } = await supabase
-        .from("rides")
-        .select(
-          "id, pickup_address, dropoff_address, fare, status, created_at, driver_id, vehicle_type, distance_km, duration_minutes, base_fare, booking_fee, distance_cost, time_cost, surge_multiplier, failure_reason"
-        )
-        .eq("rider_id", user.id)
-        .order("created_at", { ascending: false });
+      try {
+        const ridesData = await demoService.rides.listForRider(user.id);
+        const driverIds = [...new Set(ridesData.map((ride) => ride.driver_id).filter(Boolean))] as string[];
+        const profiles = driverIds.length > 0 ? await demoService.profiles.list(driverIds) : [];
+        if (!active) return;
 
-      const ridesData = (data as Ride[]) ?? [];
-      setRides(ridesData);
-
-      const driverIds = [...new Set(ridesData.map((ride) => ride.driver_id).filter(Boolean))] as string[];
-      if (driverIds.length > 0) {
-        const { data: profiles } = await supabase
-          .from("profiles")
-          .select("user_id, display_name, avatar_url")
-          .in("user_id", driverIds);
-
-        const profileMap = ((profiles as DriverProfile[]) ?? []).reduce<Record<string, DriverProfile>>((acc, profile) => {
-          acc[profile.user_id] = profile;
-          return acc;
-        }, {});
-
-        setDriverProfiles(profileMap);
-      } else {
-        setDriverProfiles({});
+        setRides(ridesData);
+        setDriverProfiles(
+          profiles.reduce<Record<string, DriverProfile>>((acc, profile) => {
+            acc[profile.user_id] = profile;
+            return acc;
+          }, {})
+        );
+      } catch {
+        // Keep what is already on screen.
+      } finally {
+        if (active) setLoading(false);
       }
-
-      setLoading(false);
     };
 
     void fetchRides();
-
-    const channel = supabase
-      .channel(`rider-activity-${user.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "rides",
-          filter: `rider_id=eq.${user.id}`,
-        },
-        () => {
-          void fetchRides();
-        }
-      )
-      .subscribe();
+    const unsubscribe = demoService.subscribe(() => void fetchRides());
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      unsubscribe();
     };
   }, [user]);
 

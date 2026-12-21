@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { ArrowLeft, Camera, Loader2, Check } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
+import { demoService } from "@/data";
 import { toast } from "sonner";
 
 const readFileAsDataUrl = (file: File) =>
@@ -44,83 +44,41 @@ const EditProfile = () => {
     const file = e.target.files?.[0];
     if (!file || !user) return;
 
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error("Image must be under 2MB");
+    // Photos are kept in the browser with the rest of the demo data, so keep them small.
+    if (file.size > 1024 * 1024) {
+      toast.error("Image must be under 1MB");
       return;
     }
 
     setUploading(true);
-    const ext = file.name.split(".").pop();
-    const filePath = `${user.id}/avatar.${ext}`;
-
-    const { error: uploadError } = await supabase.storage
-      .from("avatars")
-      .upload(filePath, file, { upsert: true });
-
-    if (uploadError) {
-      try {
-        const dataUrl = await readFileAsDataUrl(file);
-        setAvatarUrl(dataUrl);
-        toast.success("Photo selected. Save changes to update your profile.");
-      } catch {
-        toast.error(uploadError.message || "Upload failed");
-      } finally {
-        setUploading(false);
-      }
-      return;
+    try {
+      setAvatarUrl(await readFileAsDataUrl(file));
+      toast.success("Photo selected. Save changes to update your profile.");
+    } catch {
+      toast.error("We couldn't read that image. Try another one.");
+    } finally {
+      setUploading(false);
     }
-
-    const { data } = supabase.storage.from("avatars").getPublicUrl(filePath);
-    setAvatarUrl(`${data.publicUrl}?t=${Date.now()}`);
-    setUploading(false);
   };
 
   const handleSave = async () => {
     if (!user) return;
     setSaving(true);
 
-    const profilePayload = {
-      display_name: displayName.trim() || null,
-      phone: phone.trim() || null,
-      avatar_url: avatarUrl || null,
-    };
-
-    const { data: updatedProfiles, error: updateError } = await supabase
-      .from("profiles")
-      .update(profilePayload)
-      .eq("user_id", user.id)
-      .select("id");
-
-    let saveError = updateError;
-
-    if (!saveError) {
-      if (!updatedProfiles || updatedProfiles.length === 0) {
-        const { error: insertError } = await supabase
-          .from("profiles")
-          .insert({
-            user_id: user.id,
-            ...profilePayload,
-          })
-          .select("id");
-
-        saveError = insertError;
-      }
-    }
-
-    if (saveError) {
-      toast.error(saveError.message || "Failed to save profile");
-    } else {
-      await supabase.auth.updateUser({
-        data: {
-          display_name: profilePayload.display_name,
-          phone: profilePayload.phone,
-        },
+    try {
+      await demoService.profiles.update(user.id, {
+        display_name: displayName.trim() || null,
+        phone: phone.trim() || null,
+        avatar_url: avatarUrl || null,
       });
       await refreshProfile();
       toast.success("Profile updated");
       navigate(backPath);
+    } catch {
+      toast.error("Failed to save profile");
+    } finally {
+      setSaving(false);
     }
-    setSaving(false);
   };
 
   const initials = (displayName || user?.email || "U").slice(0, 2).toUpperCase();
@@ -202,7 +160,7 @@ const EditProfile = () => {
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="+1 (555) 000-0000"
+              placeholder="+27 82 000 0000"
               className="w-full px-4 py-3 rounded-xl bg-secondary border border-border text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-foreground/20"
             />
           </div>

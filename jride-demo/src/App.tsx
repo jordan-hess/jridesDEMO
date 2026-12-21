@@ -24,41 +24,8 @@ import PaymentMethods from "./pages/PaymentMethods";
 import Rewards from "./pages/Rewards";
 import Safety from "./pages/Safety";
 import Help from "./pages/Help";
-import { isSupabaseConfigured, supabaseConfigError, supabaseUrl } from "@/integrations/supabase/client";
 
 const queryClient = new QueryClient();
-
-const MissingConfigScreen = () => (
-  <div className="min-h-screen bg-background text-foreground">
-    <div className="mx-auto flex min-h-screen max-w-2xl items-center px-6 py-12">
-      <div className="w-full rounded-3xl border border-border bg-card p-8 shadow-sm">
-        <p className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Setup Required
-        </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-display">Supabase config is missing</h1>
-        <p className="mt-3 text-sm leading-6 text-muted-foreground">
-          The app was crashing on startup because the Supabase client was being created without the required env vars.
-          It now stops safely here until the config is added.
-        </p>
-        <div className="mt-6 rounded-2xl bg-secondary p-4">
-          <p className="font-mono text-xs text-foreground">{supabaseConfigError}</p>
-        </div>
-        <div className="mt-6 space-y-3 text-sm text-muted-foreground">
-          <p>Add these entries to your `.env` file:</p>
-          <pre className="overflow-x-auto rounded-2xl bg-secondary p-4 font-mono text-xs text-foreground">
-{`VITE_SUPABASE_PROJECT_ID=rygwxreldbteoeamjkuc
-VITE_SUPABASE_URL=${supabaseUrl || "https://rygwxreldbteoeamjkuc.supabase.co"}
-VITE_SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key`}
-          </pre>
-          <p>
-            The project ID was already present in the repo, so the URL can be derived. The publishable key still needs
-            to come from your Supabase project settings.
-          </p>
-        </div>
-      </div>
-    </div>
-  </div>
-);
 
 const AppContent = () => {
   const location = useLocation();
@@ -105,19 +72,15 @@ const App = () => (
     <TooltipProvider>
       <Toaster />
       <Sonner />
-      {isSupabaseConfigured ? (
-        <BrowserRouter>
-          <AuthProvider>
-            <RiderAccountProvider>
-              <ActiveRideProvider>
-                <AppContent />
-              </ActiveRideProvider>
-            </RiderAccountProvider>
-          </AuthProvider>
-        </BrowserRouter>
-      ) : (
-        <MissingConfigScreen />
-      )}
+      <BrowserRouter>
+        <AuthProvider>
+          <RiderAccountProvider>
+            <ActiveRideProvider>
+              <AppContent />
+            </ActiveRideProvider>
+          </RiderAccountProvider>
+        </AuthProvider>
+      </BrowserRouter>
     </TooltipProvider>
   </QueryClientProvider>
 );

@@ -1,23 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Power, Navigation } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
-import { useDriverLocationUpdater } from "@/hooks/useDriverLocationUpdater";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import MapView from "@/components/rider/MapView";
 import BottomSheet from "@/components/rider/BottomSheet";
 import IncomingRequest from "@/components/driver/IncomingRequests";
+import { demoService, type Ride } from "@/data";
 import { formatCurrencyZAR, haversineDistanceKm } from "@/lib/fare";
+import { CAPE_TOWN_CENTER, isServiceableCapeTownDestination } from "@/lib/map";
 
 export type DriverStatus = "offline" | "online" | "request" | "navigating-pickup" | "navigating-dropoff";
 
-const DRIVER_MATCH_RADIUS_KM = 30;
-const DRIVER_MATCH_MAX_ETA_MIN = 15;
 const DRIVER_MATCH_SPEED_KMH = 45;
 const DRIVER_PICKUP_PHASE_MS = 8000;
 const DRIVER_DROPOFF_PHASE_MS = 10000;
+/** How long after going online, or after a trip, the next sample request arrives. */
+const NEXT_REQUEST_DELAY_MS = 4000;
+const DECLINED_REASON = "Declined by driver.";
 
 const getDriverEtaMinutes = (distanceKm: number) =>
   Math.max(1, Math.round((distanceKm / DRIVER_MATCH_SPEED_KMH) * 60 + 2));
@@ -33,204 +34,166 @@ interface RideCardData {
   pickupEtaMinutes: number;
 }
 
+const isToday = (iso: string | null) => Boolean(iso) && new Date(iso as string).toDateString() === new Date().toDateString();
+
 const DriverHome = () => {
   const { user } = useAuth();
   const [status, setStatus] = useState<DriverStatus>("offline");
-  const [activeRideId, setActiveRideId] = useState<string | null>(null);
   const [activeRide, setActiveRide] = useState<RideCardData | null>(null);
   const [todayEarnings, setTodayEarnings] = useState(0);
   const [todayTrips, setTodayTrips] = useState(0);
-  const [onlineHours, setOnlineHours] = useState(0);
-  const [declinedRideIds, setDeclinedRideIds] = useState<string[]>([]);
+  const [onlineHours] = useState(0);
   const [pendingRide, setPendingRide] = useState<RideCardData | null>(null);
-  const pickupPhaseTimeoutRef = useRef<number | null>(null);
-  const dropoffPhaseTimeoutRef = useRef<number | null>(null);
+  const timersRef = useRef<number[]>([]);
+  const pendingRideRef = useRef<RideCardData | null>(null);
+  pendingRideRef.current = pendingRide;
 
-  const { position: userPosition, error: geolocationError } = useGeolocation(true);
-  const shouldShareLocation = status !== "offline";
-  useDriverLocationUpdater(user?.id ?? null, activeRideId, shouldShareLocation, userPosition);
+  const { position: userPosition } = useGeolocation(true);
+  // Outside the Western Cape there are no demo riders, so the demo driver works from Cape Town.
+  const driverPosition = useMemo(
+    () =>
+      userPosition && isServiceableCapeTownDestination(userPosition)
+        ? userPosition
+        : { ...CAPE_TOWN_CENTER, heading: null, accuracy: 0 },
+    [userPosition]
+  );
 
   const clearRideTimers = () => {
-    if (pickupPhaseTimeoutRef.current != null) {
-      window.clearTimeout(pickupPhaseTimeoutRef.current);
-      pickupPhaseTimeoutRef.current = null;
-    }
-
-    if (dropoffPhaseTimeoutRef.current != null) {
-      window.clearTimeout(dropoffPhaseTimeoutRef.current);
-      dropoffPhaseTimeoutRef.current = null;
-    }
+    timersRef.current.forEach((timer) => window.clearTimeout(timer));
+    timersRef.current = [];
   };
 
-  const resetActiveRide = () => {
-    clearRideTimers();
-    setActiveRide(null);
-    setActiveRideId(null);
+  const later = (ms: number, run: () => void) => {
+    timersRef.current.push(window.setTimeout(run, ms));
+  };
+
+  const loadTodayStats = useCallback(async () => {
+    if (!user) return;
+    try {
+      const trips = (await demoService.rides.listForDriver(user.id)).filter(
+        (ride) => ride.status === "completed" && isToday(ride.completed_at)
+      );
+      setTodayTrips(trips.length);
+      setTodayEarnings(trips.reduce((sum, ride) => sum + Number(ride.fare ?? 0), 0));
+    } catch {
+      // Keep the last numbers shown.
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadTodayStats();
+  }, [loadTodayStats]);
+
+  const toRideCard = (ride: Ride): RideCardData => {
+    const pickupDistanceKm =
+      ride.pickup_lat != null && ride.pickup_lng != null
+        ? haversineDistanceKm(driverPosition, { lat: ride.pickup_lat, lng: ride.pickup_lng })
+        : 0;
+    return {
+      id: ride.id,
+      pickup_address: ride.pickup_address,
+      dropoff_address: ride.dropoff_address,
+      fare: ride.fare,
+      pickup_lat: ride.pickup_lat,
+      pickup_lng: ride.pickup_lng,
+      pickupDistanceKm,
+      pickupEtaMinutes: getDriverEtaMinutes(pickupDistanceKm),
+    };
+  };
+
+  /** Sends the demo driver a request from one of the seeded riders after a short wait. */
+  const queueNextRequest = () => {
+    later(NEXT_REQUEST_DELAY_MS, async () => {
+      try {
+        const ride = await demoService.rides.simulateRequest(driverPosition);
+        setPendingRide(toRideCard(ride));
+        setStatus((current) => (current === "online" ? "request" : current));
+      } catch {
+        queueNextRequest();
+      }
+    });
   };
 
   const toggleOnline = async () => {
+    if (!user) return;
+
     if (status === "offline") {
-      if (!userPosition) {
-        toast.error("Allow location services before going online as a driver.");
-        return;
+      try {
+        await demoService.drivers.setLocation(user.id, {
+          lat: driverPosition.lat,
+          lng: driverPosition.lng,
+          heading: driverPosition.heading,
+        });
+        setStatus("online");
+        queueNextRequest();
+      } catch {
+        toast.error("We couldn't put you online. Please try again.");
       }
-      setStatus("online");
       return;
     }
 
     if (status === "online" || status === "request") {
+      clearRideTimers();
+      if (pendingRide) void demoService.rides.cancel(pendingRide.id, "driver", DECLINED_REASON).catch(() => undefined);
       setStatus("offline");
       setPendingRide(null);
-      setDeclinedRideIds([]);
-      resetActiveRide();
-
-      if (user?.id) {
-        await supabase.from("driver_locations").delete().eq("driver_id", user.id);
-      }
+      setActiveRide(null);
+      await demoService.drivers.goOffline(user.id).catch(() => undefined);
     }
   };
 
-  useEffect(() => {
-    if (status !== "online" || !userPosition) return;
-
-    const fetchPendingRide = async () => {
-      const { data } = await supabase
-        .from("rides")
-        .select("id, pickup_address, dropoff_address, fare, pickup_lat, pickup_lng")
-        .eq("status", "requested")
-        .is("driver_id", null)
-        .order("created_at", { ascending: true });
-
-      const requestedRides = ((data as Omit<RideCardData, "pickupDistanceKm" | "pickupEtaMinutes">[]) ?? [])
-        .filter((ride) => !declinedRideIds.includes(ride.id))
-        .map((ride) => {
-          const hasPickupCoords = ride.pickup_lat != null && ride.pickup_lng != null;
-          const pickupDistanceKm = hasPickupCoords
-            ? haversineDistanceKm(
-                { lat: userPosition.lat, lng: userPosition.lng },
-                { lat: ride.pickup_lat as number, lng: ride.pickup_lng as number }
-              )
-            : Number.POSITIVE_INFINITY;
-
-          return {
-            ...ride,
-            pickupDistanceKm,
-            pickupEtaMinutes: getDriverEtaMinutes(pickupDistanceKm),
-          };
-        })
-        .filter(
-          (ride) =>
-            ride.pickupDistanceKm <= DRIVER_MATCH_RADIUS_KM ||
-            ride.pickupEtaMinutes <= DRIVER_MATCH_MAX_ETA_MIN
-        )
-        .sort((a, b) => a.pickupDistanceKm - b.pickupDistanceKm);
-
-      if (requestedRides.length > 0) {
-        setPendingRide(requestedRides[0]);
-        setStatus("request");
-      } else {
-        setPendingRide(null);
-      }
-    };
-
-    void fetchPendingRide();
-    const interval = window.setInterval(fetchPendingRide, 5000);
-
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [declinedRideIds, status, userPosition]);
-
   const handleAcceptRide = async () => {
-    if (!pendingRide || !user || !userPosition) return;
+    if (!pendingRide || !user) return;
+    const ride = pendingRide;
 
-    const { error } = await supabase
-      .from("rides")
-      .update({ driver_id: user.id, status: "accepted", failure_reason: null })
-      .is("driver_id", null)
-      .eq("status", "requested")
-      .eq("id", pendingRide.id);
-
-    if (error) {
+    try {
+      await demoService.matching.accept(ride.id, user.id);
+    } catch {
       toast.error("That ride is no longer available.");
       setPendingRide(null);
       setStatus("online");
+      queueNextRequest();
       return;
     }
 
-    await supabase.from("driver_locations").upsert(
-      {
-        driver_id: user.id,
-        lat: userPosition.lat,
-        lng: userPosition.lng,
-        heading: Math.round(userPosition.heading ?? 0),
-        ride_id: pendingRide.id,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "driver_id" }
-    );
-
-    setActiveRide(pendingRide);
-    setActiveRideId(pendingRide.id);
+    setActiveRide(ride);
     setPendingRide(null);
     setStatus("navigating-pickup");
     clearRideTimers();
 
-    pickupPhaseTimeoutRef.current = window.setTimeout(async () => {
-      const { error: startError } = await supabase
-        .from("rides")
-        .update({ status: "in_progress", failure_reason: null })
-        .eq("id", pendingRide.id)
-        .eq("driver_id", user.id)
-        .eq("status", "accepted");
-
-      if (!startError) {
+    later(DRIVER_PICKUP_PHASE_MS, async () => {
+      try {
+        await demoService.rides.start(ride.id);
         setStatus("navigating-dropoff");
+      } catch {
+        toast.error("This trip could not start.");
       }
-    }, DRIVER_PICKUP_PHASE_MS);
+    });
 
-    dropoffPhaseTimeoutRef.current = window.setTimeout(async () => {
-      const { error: completionError } = await supabase
-        .from("rides")
-        .update({
-          status: "completed",
-          completed_at: new Date().toISOString(),
-          failure_reason: null,
-        })
-        .eq("id", pendingRide.id)
-        .eq("driver_id", user.id)
-        .in("status", ["accepted", "in_progress"]);
-
-      if (completionError) return;
-
-      setTodayTrips((t) => t + 1);
-      setTodayEarnings((e) => e + Number(pendingRide.fare ?? 18.5));
+    later(DRIVER_PICKUP_PHASE_MS + DRIVER_DROPOFF_PHASE_MS, async () => {
+      try {
+        await demoService.rides.complete(ride.id);
+      } catch {
+        return;
+      }
+      toast.success("Trip completed", { description: `You earned ${formatCurrencyZAR(ride.fare)}.` });
+      setActiveRide(null);
       setStatus("online");
-      resetActiveRide();
-
-      await supabase.from("driver_locations").upsert(
-        {
-          driver_id: user.id,
-          lat: userPosition.lat,
-          lng: userPosition.lng,
-          heading: Math.round(userPosition.heading ?? 0),
-          ride_id: null,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "driver_id" }
-      );
-    }, DRIVER_PICKUP_PHASE_MS + DRIVER_DROPOFF_PHASE_MS);
+      void loadTodayStats();
+      queueNextRequest();
+    });
   };
 
-  const handleDeclineRide = () => {
-    if (pendingRide) {
-      setDeclinedRideIds((current) =>
-        current.includes(pendingRide.id) ? current : [...current, pendingRide.id]
-      );
-    }
+  const handleDeclineRide = useCallback(() => {
+    const declined = pendingRideRef.current;
+    if (declined) void demoService.rides.cancel(declined.id, "driver", DECLINED_REASON).catch(() => undefined);
+    pendingRideRef.current = null;
     setPendingRide(null);
-    setStatus("online");
-  };
+    setStatus((current) => (current === "request" ? "online" : current));
+    queueNextRequest();
+    // queueNextRequest only reads refs and the driver's position.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [driverPosition]);
 
   useEffect(() => {
     return () => {
@@ -256,7 +219,7 @@ const DriverHome = () => {
 
   return (
     <div className="relative h-dvh min-h-dvh w-full overflow-hidden bg-secondary">
-      <MapView rideState="idle" userPosition={userPosition} />
+      <MapView rideState="idle" userPosition={driverPosition} />
 
       <div className="absolute top-0 left-0 right-0 z-10 p-4">
         <div className="flex items-center justify-between">
@@ -301,19 +264,16 @@ const DriverHome = () => {
               <div className="text-center space-y-1">
                 <h2 className="text-lg font-bold text-foreground tracking-display">You're offline</h2>
                 <p className="text-sm text-muted-foreground">
-                  {userPosition
-                    ? "Go online to start receiving ride requests"
-                    : geolocationError || "Allow location services to start receiving ride requests"}
+                  Go online and a sample rider will send you a request in a few seconds
                 </p>
               </div>
 
               <button
                 onClick={toggleOnline}
-                disabled={!userPosition}
                 className="w-full py-4 rounded-2xl bg-success text-success-foreground font-bold text-base transition-all active:scale-[0.98] flex items-center justify-center gap-2"
               >
                 <Power className="w-5 h-5" />
-                {userPosition ? "Go Online" : "Location Required"}
+                Go Online
               </button>
 
               <QuickStats earnings={todayEarnings} trips={todayTrips} hours={onlineHours} />

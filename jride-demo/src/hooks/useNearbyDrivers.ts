@@ -1,16 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { haversineDistanceKm, type Coordinates } from "@/lib/fare";
-import { useAuth } from "@/hooks/useAuth";
-
-interface DriverLocationRow {
-  driver_id: string;
-  lat: number;
-  lng: number;
-  heading: number | null;
-  ride_id: string | null;
-  updated_at: string;
-}
+import { demoService, type DriverLocation } from "@/data";
 
 export interface NearbyDriverLocation {
   driver_id: string;
@@ -20,64 +10,41 @@ export interface NearbyDriverLocation {
 }
 
 const DRIVER_RADIUS_KM = 30;
-const DRIVER_FRESHNESS_MS = 5 * 60 * 1000;
 
+/** Free drivers within 30 km of a point, kept up to date as the demo data changes. */
 export const useNearbyDrivers = (center: Coordinates | null) => {
-  const { user } = useAuth();
-  const [driverLocations, setDriverLocations] = useState<DriverLocationRow[]>([]);
+  const [driverLocations, setDriverLocations] = useState<DriverLocation[]>([]);
   const [loading, setLoading] = useState(true);
-  const isDemoUser =
-    user?.app_metadata?.provider === "demo" || user?.user_metadata?.is_demo_account === true;
 
   useEffect(() => {
-    if (isDemoUser) {
-      setDriverLocations([]);
-      setLoading(false);
-      return;
-    }
+    let active = true;
 
-    const refreshDriverLocations = async () => {
-      const freshnessCutoff = new Date(Date.now() - DRIVER_FRESHNESS_MS).toISOString();
-      const { data } = await supabase
-        .from("driver_locations")
-        .select("driver_id, lat, lng, heading, ride_id, updated_at")
-        .gte("updated_at", freshnessCutoff);
-
-      setDriverLocations((data as DriverLocationRow[]) ?? []);
-      setLoading(false);
+    const refresh = async () => {
+      try {
+        const locations = await demoService.drivers.locations();
+        if (active) setDriverLocations(locations);
+      } catch {
+        // Keep the last known positions.
+      } finally {
+        if (active) setLoading(false);
+      }
     };
 
-    refreshDriverLocations();
-
-    const channel = supabase
-      .channel("nearby-driver-locations")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "driver_locations" },
-        () => {
-          refreshDriverLocations();
-        }
-      )
-      .subscribe();
+    void refresh();
+    const unsubscribe = demoService.subscribe(() => void refresh());
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      unsubscribe();
     };
-  }, [isDemoUser]);
+  }, []);
 
-  const nearbyDrivers = useMemo(() => {
+  const nearbyDrivers = useMemo<NearbyDriverLocation[]>(() => {
     if (!center) return [];
 
-    return driverLocations.filter((driver) => {
-      if (driver.ride_id) return false;
-
-      const distanceKm = haversineDistanceKm(center, {
-        lat: driver.lat,
-        lng: driver.lng,
-      });
-
-      return distanceKm <= DRIVER_RADIUS_KM;
-    });
+    return driverLocations
+      .filter((driver) => !driver.ride_id && haversineDistanceKm(center, driver) <= DRIVER_RADIUS_KM)
+      .map(({ driver_id, lat, lng, heading }) => ({ driver_id, lat, lng, heading }));
   }, [center, driverLocations]);
 
   return {
