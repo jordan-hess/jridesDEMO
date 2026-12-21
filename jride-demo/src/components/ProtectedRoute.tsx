@@ -1,9 +1,7 @@
 import { Navigate } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
-import type { Database } from "@/integrations/supabase/types";
-
-type AppRole = Database["public"]["Enums"]["app_role"];
+import type { AppRole } from "@/data";
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -11,7 +9,7 @@ interface ProtectedRouteProps {
 }
 
 const ProtectedRoute = ({ children, requiredRole }: ProtectedRouteProps) => {
-  const { session, hasDriverAccess, loading } = useAuth();
+  const { user, hasDriverAccess, loading } = useAuth();
 
   if (loading) {
     return (
@@ -21,7 +19,7 @@ const ProtectedRoute = ({ children, requiredRole }: ProtectedRouteProps) => {
     );
   }
 
-  if (!session) return <Navigate to="/auth" replace />;
+  if (!user) return <Navigate to="/auth" replace />;
 
   if (requiredRole === "driver" && !hasDriverAccess) {
     return <Navigate to="/" replace />;

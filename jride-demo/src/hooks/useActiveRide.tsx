@@ -13,7 +13,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useRiderAccount } from "@/hooks/useRiderAccount";
 import type { FareEstimate, VehicleType } from "@/lib/fare";
 import type { GeoPoint } from "@/lib/map";
-import type { User } from "@supabase/supabase-js";
+import type { AuthUser } from "@/hooks/useAuth";
 
 export type RideState =
   | "idle"
@@ -112,7 +112,7 @@ const ActiveRideContext = createContext<ActiveRideContextValue | undefined>(unde
 const getStorageKey = (userId: string | null | undefined) =>
   userId ? `jrides.activeRide.${userId}` : "jrides.activeRide.guest";
 
-const isDemoAuthUser = (currentUser: User | null) =>
+const isDemoAuthUser = (currentUser: AuthUser | null) =>
   currentUser?.app_metadata?.provider === "demo" || currentUser?.user_metadata?.is_demo_account === true;
 
 const isLocalOnlyRide = (ride: ActiveRideSession | null) => Boolean(ride?.id.startsWith("demo-ride-"));

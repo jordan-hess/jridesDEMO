@@ -8,8 +8,6 @@ import { ActiveRideProvider } from "@/hooks/useActiveRide";
 import { RiderAccountProvider } from "@/hooks/useRiderAccount";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Auth from "./pages/Auth";
-import ForgotPassword from "./pages/ForgotPassword";
-import ResetPassword from "./pages/ResetPassword";
 import RiderHome from "./pages/RiderHome";
 import Activity from "./pages/Activity";
 import Account from "./pages/Account";
@@ -64,15 +62,13 @@ VITE_SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key`}
 
 const AppContent = () => {
   const location = useLocation();
-  const { session } = useAuth();
+  const { user } = useAuth();
   const isDriverRoute = location.pathname.startsWith("/driver");
 
-  // Don't show nav on auth page
-  if (!session) return (
+  // Until a demo is picked, only the picker is shown, with no bottom nav.
+  if (!user) return (
     <Routes>
       <Route path="/auth" element={<Auth />} />
-      <Route path="/forgot-password" element={<ForgotPassword />} />
-      <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="*" element={<Navigate to="/auth" replace />} />
     </Routes>
   );
@@ -96,10 +92,7 @@ const AppContent = () => {
         {/* Shared */}
         <Route path="/edit-profile" element={<ProtectedRoute><EditProfile /></ProtectedRoute>} />
         <Route path="/ride/:id" element={<ProtectedRoute><RideDetailPage /></ProtectedRoute>} />
-        {/* Auth & Password */}
-        <Route path="/auth" element={<Navigate to="/" replace />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/auth" element={<Auth />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
       {isDriverRoute ? <DriverBottomNav /> : <BottomNav />}
