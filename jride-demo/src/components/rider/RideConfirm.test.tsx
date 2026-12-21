@@ -17,10 +17,12 @@ const fareEstimate: FareEstimate = {
     distanceCost: 20,
     surgeMultiplier: 1,
     timeCost: 5,
+    subtotal: 37,
     total: 40,
   },
   distanceKm: 8.4,
   durationMinutes: 19,
+  nearbyDrivers: 5,
   vehicleType: "economy",
 };
 
