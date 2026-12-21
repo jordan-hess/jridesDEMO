@@ -193,8 +193,9 @@ const MapView = ({
       tap: isExpanded,
     });
 
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
-      subdomains: "abcd",
+    // OpenStreetMap's standard tiles need no key. Their usage policy asks for a
+    // visible credit, drawn below so it sits above the map's overlays.
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
       className: "jrides-map-tiles",
     }).addTo(map);
@@ -528,6 +529,14 @@ const MapView = ({
       )}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-background/35 to-transparent" />
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.18),transparent_38%),linear-gradient(180deg,rgba(255,255,255,0.04),rgba(0,0,0,0.02))]" />
+      <a
+        href="https://www.openstreetmap.org/copyright"
+        target="_blank"
+        rel="noreferrer"
+        className="absolute right-1 top-0.5 z-20 rounded bg-card/80 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground"
+      >
+        © OpenStreetMap
+      </a>
     </div>
   );
 };

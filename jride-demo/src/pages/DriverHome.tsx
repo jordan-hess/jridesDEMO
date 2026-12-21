@@ -208,7 +208,7 @@ const DriverHome = () => {
       case "online":
         return 280;
       case "request":
-        return 360;
+        return 460;
       case "navigating-pickup":
       case "navigating-dropoff":
         return 240;
@@ -218,7 +218,7 @@ const DriverHome = () => {
   };
 
   return (
-    <div className="relative h-dvh min-h-dvh w-full overflow-hidden bg-secondary">
+    <div className="relative h-app w-full overflow-hidden bg-secondary">
       <MapView rideState="idle" userPosition={driverPosition} />
 
       <div className="absolute top-0 left-0 right-0 z-10 p-4">

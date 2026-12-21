@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -35,6 +34,9 @@
     --ring: 0 0% 0%;
 
     --radius: 0.75rem;
+
+    /* Height of the demo banner at the top of every screen. */
+    --demo-banner-h: 1.75rem;
 
     /* JRides custom tokens */
     --action: 221 90% 55%;
@@ -101,6 +103,13 @@
 }
 
 @layer utilities {
+  /* Full-height screens, less the demo banner. */
+  .h-app {
+    height: calc(100dvh - var(--demo-banner-h));
+  }
+  .min-h-app {
+    min-height: calc(100dvh - var(--demo-banner-h));
+  }
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }

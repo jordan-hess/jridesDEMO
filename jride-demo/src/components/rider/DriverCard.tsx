@@ -1,6 +1,7 @@
 import { Phone, MessageSquare, Star, Clock } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { MatchedDriver } from "@/hooks/useActiveRide";
+import { haversineDistanceKm, type Coordinates } from "@/lib/fare";
 
 interface DriverLocation {
   lat: number;
@@ -12,16 +13,19 @@ interface DriverCardProps {
   onCancel: () => void;
   driverLocation?: DriverLocation | null;
   driver?: MatchedDriver;
+  /** Where the driver is heading now: the pickup, then the drop-off. */
+  target?: Coordinates | null;
   destinationLabel?: string;
   tripPhase?: "pickup" | "arrived" | "destination";
 }
 
-const estimateEta = (loc: DriverLocation | null | undefined): number => {
-  if (!loc) return 120;
-  const dx = loc.lng - 0.5;
-  const dy = loc.lat - 0.5;
-  const dist = Math.sqrt(dx * dx + dy * dy);
-  return Math.max(10, Math.round(dist * 600));
+const CITY_SPEED_KMH = 30;
+
+/** Seconds for the driver to reach the target at city speed. */
+const estimateEta = (loc: DriverLocation | null | undefined, target: Coordinates | null | undefined): number => {
+  if (!loc || !target) return 120;
+  const hours = haversineDistanceKm(loc, target) / CITY_SPEED_KMH;
+  return Math.max(10, Math.round(hours * 3600));
 };
 
 const formatEta = (seconds: number): string => {
@@ -36,15 +40,16 @@ const DriverCard = ({
   onCancel,
   driverLocation,
   driver,
+  target,
   destinationLabel,
   tripPhase = "pickup",
 }: DriverCardProps) => {
   const driverName = driver?.name ?? "Your driver";
-  const [etaSeconds, setEtaSeconds] = useState(() => estimateEta(driverLocation));
+  const [etaSeconds, setEtaSeconds] = useState(() => estimateEta(driverLocation, target));
 
   useEffect(() => {
-    setEtaSeconds(estimateEta(driverLocation));
-  }, [driverLocation]);
+    setEtaSeconds(estimateEta(driverLocation, target));
+  }, [driverLocation, target]);
 
   useEffect(() => {
     if (etaSeconds <= 0) return;

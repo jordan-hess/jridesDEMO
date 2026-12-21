@@ -84,7 +84,7 @@ const EditProfile = () => {
   const initials = (displayName || user?.email || "U").slice(0, 2).toUpperCase();
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       {/* Header */}
       <div className="flex items-center gap-3 px-5 pt-14 pb-4">
         <button

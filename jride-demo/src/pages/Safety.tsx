@@ -24,7 +24,7 @@ const Safety = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       <div className="flex items-center gap-3 px-5 pt-14 pb-4">
         <button
           onClick={() => navigate("/account")}

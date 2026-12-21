@@ -49,7 +49,7 @@ const DriverActivity = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       <div className="p-4 pt-6">
         <h1 className="text-lg font-bold text-foreground tracking-display">Trip History</h1>
         <p className="text-sm text-muted-foreground mt-0.5">Your completed rides</p>

@@ -121,7 +121,7 @@ const Activity = () => {
   }, [currentPage]);
 
   return (
-    <div className="min-h-screen bg-background pb-28">
+    <div className="min-h-app bg-background pb-28">
       <div className="px-5 pt-14 pb-6">
         <h1 className="text-2xl font-bold tracking-display text-foreground">Activity</h1>
       </div>

@@ -7,6 +7,7 @@ import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { ActiveRideProvider } from "@/hooks/useActiveRide";
 import { RiderAccountProvider } from "@/hooks/useRiderAccount";
 import ProtectedRoute from "@/components/ProtectedRoute";
+import DemoBanner from "@/components/DemoBanner";
 import Auth from "./pages/Auth";
 import RiderHome from "./pages/RiderHome";
 import Activity from "./pages/Activity";
@@ -72,6 +73,7 @@ const App = () => (
     <TooltipProvider>
       <Toaster />
       <Sonner />
+      <DemoBanner />
       <BrowserRouter>
         <AuthProvider>
           <RiderAccountProvider>

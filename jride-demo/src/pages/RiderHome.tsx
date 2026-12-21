@@ -454,7 +454,7 @@ const RiderHome = () => {
   };
 
   return (
-    <div className="relative h-dvh min-h-dvh w-full overflow-hidden bg-secondary">
+    <div className="relative h-app w-full overflow-hidden bg-secondary">
       <MapView
         rideState={rideState}
         driverLocation={effectiveDriverLocation}
@@ -691,6 +691,7 @@ const RiderHome = () => {
                 onCancel={handleCancelRide}
                 driverLocation={effectiveDriverLocation}
                 driver={currentRide?.driver ?? undefined}
+                target={rideState === "in-trip" ? destinationLocation : effectivePickupLocation}
                 destinationLabel={dropoff}
                 tripPhase={
                   rideState === "arriving"

@@ -21,7 +21,7 @@ const maxAmount = Math.max(...weeklyData.map((d) => d.amount));
 
 const DriverEarnings = () => {
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="min-h-app bg-background pb-20">
       <div className="bg-primary text-primary-foreground p-6 pb-8 rounded-b-3xl">
         <h1 className="text-lg font-bold tracking-display">Earnings</h1>
         <div className="mt-4">
